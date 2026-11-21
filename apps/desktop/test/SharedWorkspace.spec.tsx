@@ -40,9 +40,9 @@ describe('Cloud source to PDF navigation',()=>{
     api.compile.mockResolvedValueOnce(failed);
     fireEvent.click(screen.getByRole('button',{name:'Compile'}));
     await screen.findByText('Broken source');
-    fireEvent.click(screen.getByRole('button',{name:'Jump to PDF'}));
+    fireEvent.doubleClick(screen.getByLabelText('Source'));
     await screen.findByLabelText('PDF position');
-    expect(api.forwardSync).toHaveBeenCalledExactlyOnceWith('project',preview.pdfUrl,{file:'main.tex',line:1});
+    expect(api.forwardSync).toHaveBeenCalledExactlyOnceWith('project',preview.pdfUrl,{file:'main.tex',line:5});
     expect(screen.getByLabelText('PDF preview')).toHaveAttribute('data-url',preview.pdfUrl);
   });
   it('shows unavailable SyncTeX without a stale jump target',async()=>{

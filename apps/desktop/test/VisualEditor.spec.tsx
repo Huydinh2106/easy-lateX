@@ -224,7 +224,7 @@ describe('Visual mode source safety and editing', () => {
     fireEvent.keyDown(host, { key: 'j', altKey: true, metaKey: true });
     expect(syncToPdf).toHaveBeenCalledWith(7);
   });
-  it('passes active visual line when clicking Jump to PDF button in Visual mode', () => {
+  it('passes the source line when Alt-clicking a block in DocumentEditor Visual mode', () => {
     const syncToPdf = vi.fn();
     render(<DocumentEditor value={source} path="main.tex" diagnostics={[]} onChange={vi.fn()} onSave={save} onSyncToPdf={syncToPdf}/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
@@ -234,8 +234,7 @@ describe('Visual mode source safety and editing', () => {
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.focus(host);
 
-    const jumpButton = screen.getByRole('button', {name: 'Jump to PDF'});
-    fireEvent.click(jumpButton);
+    fireEvent.click(host, {altKey: true});
     expect(syncToPdf).toHaveBeenCalledWith(7);
   });
 });

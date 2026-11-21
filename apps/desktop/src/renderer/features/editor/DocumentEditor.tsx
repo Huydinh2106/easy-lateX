@@ -1,4 +1,4 @@
-import { Code2, FilePenLine, LocateFixed } from 'lucide-react';
+import { Code2, FilePenLine } from 'lucide-react';
 import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
 import { parseVisualDocument } from '@easy-latex/latex';
 import type { Diagnostic } from '@easy-latex/shared-types';
@@ -64,18 +64,6 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
     <div className="document-mode-bar">
       <span className="document-file-name" title={props.path}>{props.path.split('/').at(-1)}</span>
       <div className="document-bar-actions">
-        {isTex && props.onSyncToPdf ? (
-          <button
-            className="document-synctex-button"
-            type="button"
-            title="Jump to position in PDF (double-click code, ⌥-click or ⌘⌥J)"
-            aria-label="Jump to PDF"
-            onClick={() => props.onSyncToPdf?.(currentLine)}
-          >
-            <LocateFixed size={14} aria-hidden="true" />
-            <span>Jump to PDF</span>
-          </button>
-        ) : null}
         {isTex ? <button className="document-mode-switch" type="button" role="switch" aria-label="Visual mode" aria-checked={visualActive}
           title={visualActive ? 'Switch to Code mode' : 'Switch to Visual mode'} onClick={toggleMode}>
           <span className="document-mode-thumb" aria-hidden="true"/>
