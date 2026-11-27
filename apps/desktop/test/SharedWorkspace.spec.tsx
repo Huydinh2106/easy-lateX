@@ -14,6 +14,48 @@ const api={snapshot:vi.fn(),onProjectUpdate:vi.fn<CollaborationApi['onProjectUpd
 beforeEach(()=>{vi.resetAllMocks();api.compile.mockResolvedValue(preview);api.cancelCompile.mockResolvedValue(false);api.forwardSync.mockResolvedValue({available:true,page:2,x:100,y:190});api.snapshot.mockImplementation(async()=>({files:await api.files() as SharedFile[],directories:await api.directories() as string[],workspacePath:'/projects/Paper'}));api.onProjectUpdate.mockReturnValue(vi.fn());api.files.mockResolvedValue([file]);api.directories.mockResolvedValue([]);api.draft.mockResolvedValue(null);api.saveDraft.mockResolvedValue(undefined);api.clearDraft.mockResolvedValue(undefined);api.release.mockResolvedValue(undefined);api.acquire.mockResolvedValue({token:'lease',expiresAt:new Date(Date.now()+90_000).toISOString(),file:{...file,editor:{id:account.id,displayName:'Owner',expiresAt:new Date(Date.now()+90_000).toISOString()}}});api.done.mockResolvedValue({...file,content:'Changed source',version:2});Object.defineProperty(window,'desktop',{value:{collaboration:api,file:{pathForDroppedFile:()=>'/tmp/plot.png'}},configurable:true});});
 afterEach(()=>{cleanup();vi.useRealTimers();});
 const open=async(role:'owner'|'editor'|'viewer'='owner')=>{render(<SharedWorkspace project={{id:'project',name:'Shared paper',role}} account={account} onClose={()=>undefined}/>);await waitFor(()=>expect(screen.getByLabelText('Source')).toHaveValue('Published source'));};
+describe('Shared PDF / AI panel',()=>{
+  it('shows one mode at a time and preserves the chat draft while reviewing PDF',async()=>{
+    await open();
+    const toggle=screen.getByRole('switch',{name:'AI mode'});
+    expect(toggle).toBeChecked();
+    expect(toggle.closest('header')).toHaveClass('app-topbar');
+    expect(screen.getByLabelText('PDF preview')).not.toBeVisible();
+    expect(screen.getByRole('region',{name:'AI chat'})).toBeVisible();
+    fireEvent.change(screen.getByRole('textbox',{name:'Message AI'}),{target:{value:'Explain this equation'}});
+    expect(screen.getByRole('button',{name:'Send message'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('switch',{name:'AI mode'}));
+    expect(screen.getByLabelText('PDF preview')).toBeVisible();
+    expect(screen.queryByRole('region',{name:'AI chat'})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch',{name:'AI mode'}));
+    expect(screen.getByRole('textbox',{name:'Message AI'})).toHaveValue('Explain this equation');
+    fireEvent.click(screen.getByRole('button',{name:'Close preview panel'}));
+    expect(screen.queryByRole('region',{name:'AI chat'})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch',{name:'AI mode'}));
+    expect(screen.getByLabelText('PDF preview')).toBeVisible();
+  });
+  it('selects PDF as soon as Compile is pressed in AI mode',async()=>{
+    let finish!: (result:CompileResult)=>void;
+    api.compile.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await open();
+    expect(screen.getByRole('switch',{name:'AI mode'})).toBeChecked();
+    fireEvent.click(screen.getByRole('button',{name:'Compile'}));
+    expect(screen.getByRole('switch',{name:'AI mode'})).not.toBeChecked();
+    expect(screen.getByLabelText('PDF preview')).toBeVisible();
+    await waitFor(()=>expect(api.compile).toHaveBeenCalledOnce());
+    await act(()=>{finish(preview);return Promise.resolve();});
+    await screen.findByText('Compilation complete');
+  });
+  it('selects PDF when navigating from source while AI chat is open',async()=>{
+    await open();
+    fireEvent.click(screen.getByRole('button',{name:'Compile'}));
+    await screen.findByText('Compilation complete');
+    fireEvent.click(screen.getByRole('switch',{name:'AI mode'}));
+    fireEvent.doubleClick(screen.getByLabelText('Source'));
+    await waitFor(()=>expect(screen.getByRole('switch',{name:'AI mode'})).not.toBeChecked());
+    expect(screen.getByLabelText('PDF preview')).toBeVisible();
+  });
+});
 describe('Cloud source to PDF navigation',()=>{
   const compile=async()=>{
     fireEvent.click(screen.getByRole('button',{name:'Compile'}));
@@ -26,7 +68,8 @@ describe('Cloud source to PDF navigation',()=>{
   });
   it('navigates a read-only source using the cloud project and displayed PDF',async()=>{
     await open('viewer');await compile();
-    fireEvent.click(screen.getByRole('button',{name:'PDF'}));
+    fireEvent.click(screen.getByRole('switch',{name:'AI mode'}));
+    fireEvent.click(screen.getByRole('button',{name:'Close preview panel'}));
     expect(screen.queryByLabelText('PDF preview')).not.toBeInTheDocument();
     fireEvent.doubleClick(screen.getByLabelText('Source'));
     await screen.findByLabelText('PDF position');

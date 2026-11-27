@@ -4,6 +4,7 @@ import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import path from 'node:path';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { cp, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { normalizeApiUrl } from './src/main/services/account/ApiConfiguration';
 
@@ -16,7 +17,7 @@ if(process.env.EASY_LATEX_RELEASE_API_URL){
 
 const config: ForgeConfig = {
   packagerConfig: {
-    asar: true,
+    asar: { unpack: '**/node_modules/onnxruntime-node/bin/**/*' },
     // Sign after Packager has finalized Info.plist and ASAR integrity. The fuse
     // plugin's early arm64 ad-hoc signature is otherwise invalidated later.
     // Local ad-hoc signing is not a substitute for Developer ID/notarization.
@@ -31,6 +32,26 @@ const config: ForgeConfig = {
     name: "Easy LaTeX"
   },
   rebuildConfig: {},
+  hooks: {
+    // Forge's Vite plugin packages .vite output. Copy the worker's external runtime from its installed locations.
+    packageAfterCopy: async (_config, buildPath, _electronVersion, platform, arch) => {
+      const resolve = createRequire(__filename);
+      const onnxRoot = path.dirname(resolve.resolve('onnxruntime-node/package.json'));
+      const commonRoot = path.resolve(createRequire(path.join(onnxRoot, 'package.json')).resolve('onnxruntime-common'), '../../..');
+      const tokenizerRoot = path.resolve(resolve.resolve('@huggingface/tokenizers'), '../..');
+      const modules = path.join(buildPath, 'node_modules');
+      const onnxDestination = path.join(modules, 'onnxruntime-node');
+      const binaries = path.join('bin', 'napi-v6', platform, arch);
+      await mkdir(onnxDestination, {recursive: true});
+      await Promise.all([
+        cp(path.join(onnxRoot, 'package.json'), path.join(onnxDestination, 'package.json')),
+        cp(path.join(onnxRoot, 'dist'), path.join(onnxDestination, 'dist'), {recursive: true}),
+        cp(path.join(onnxRoot, binaries), path.join(onnxDestination, binaries), {recursive: true}),
+        cp(commonRoot, path.join(modules, 'onnxruntime-common'), {recursive: true}),
+        cp(tokenizerRoot, path.join(modules, '@huggingface', 'tokenizers'), {recursive: true})
+      ]);
+    }
+  },
   makers: [
     { name: "@electron-forge/maker-squirrel", config: { name: "easy_latex" } },
     { name: "@electron-forge/maker-zip", platforms: ["darwin"], config: {} },

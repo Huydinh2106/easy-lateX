@@ -42,6 +42,28 @@ const start = async () => {
 };
 
 describe('Local PDF navigation identity', () => {
+  it('opens PDF when compiling from AI mode, before the build finishes', async () => {
+    const view = await start(), pending = deferred<CompileResult>();
+    api.compiler.build.mockReturnValueOnce(pending.promise);
+    expect(view.result.current.previewMode).toBe('ai');
+    expect(view.result.current.pdfOpen).toBe(true);
+    let building: Promise<void> = Promise.resolve();
+    act(() => { building = view.result.current.compile(); });
+    await waitFor(() => expect(api.compiler.build).toHaveBeenCalledOnce());
+    expect(view.result.current.previewMode).toBe('pdf');
+    expect(view.result.current.pdfOpen).toBe(true);
+    await act(async () => { pending.resolve(compiled()); await building; });
+  });
+
+  it('selects PDF when navigating from source with AI chat selected', async () => {
+    const view = await start();
+    await act(() => view.result.current.compile());
+    act(() => view.result.current.setPreviewMode('ai'));
+    await act(() => view.result.current.syncToPdf(5));
+    expect(view.result.current.previewMode).toBe('pdf');
+    expect(view.result.current.pdfJumpTarget).toMatchObject({page: 2, x: 100, y: 190});
+  });
+
   it('does not use a previous project mapping before the current project has a PDF', async () => {
     const view = await start();
     await act(() => view.result.current.syncToPdf(5));
@@ -58,6 +80,8 @@ describe('Local PDF navigation identity', () => {
     await act(() => view.result.current.openRecentProject('/b'));
     await act(async () => { pending.resolve(compiled()); await building; });
     expect(view.result.current.projectResult?.project.workspacePath).toBe('/b');
+    expect(view.result.current.previewMode).toBe('ai');
+    expect(view.result.current.pdfOpen).toBe(true);
     expect(view.result.current.compileResult).toBeNull(); expect(view.result.current.pdfJumpTarget).toBeNull();
   });
 
@@ -92,6 +116,17 @@ describe('Local PDF navigation identity', () => {
     expect(view.result.current.pdfStale).toBe(true);
     expect(api.synctex.forward).toHaveBeenCalledWith({file: 'main.tex', line: 5, pdfUrl: firstUrl});
     expect(view.result.current.pdfJumpTarget).toMatchObject({page: 2, x: 100, y: 190});
+  });
+
+  it('opens a newly generated PDF alongside its compilation errors', async () => {
+    const view = await start();
+    const errors = [{severity: 'error' as const, message: 'BibTeX: Illegal, another \\bibstyle command'}];
+    api.compiler.build.mockResolvedValueOnce({...compiled(), success: false, errors});
+    await act(() => view.result.current.compile());
+    expect(view.result.current.compileResult?.pdfUrl).toBe(firstUrl);
+    expect(view.result.current.pdfStale).toBe(false);
+    expect(view.result.current.problemsOpen).toBe(true);
+    expect(view.result.current.diagnostics).toEqual(errors);
   });
 
   it('includes the displayed PDF identity in inverse navigation too', async () => {

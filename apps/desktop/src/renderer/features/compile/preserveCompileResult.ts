@@ -1,6 +1,6 @@
 import type { CompileResult } from "@easy-latex/shared-types";
 
-export function preserveLastSuccessfulPdf(
+export function preserveLastPdf(
   previous: CompileResult | null,
   next: CompileResult
 ): CompileResult {

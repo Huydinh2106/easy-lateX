@@ -11,6 +11,8 @@ export interface VisualBlock {
   listFrom?: number;
   listTo?: number;
   label?: string;
+  caption?: string;
+  includedPath?: string;
   container?: string;
 }
 export interface VisualDocument {
@@ -25,10 +27,32 @@ export interface InlineNode {
   text?: string;
   command?: string;
   children?: InlineNode[];
+  graphic?: VisualGraphic;
 }
+export interface VisualGraphic { path: string; width?: string; }
+export type VisualMedia = {kind: 'image'; graphic: VisualGraphic} | {kind: 'tikz'; source: string};
 
-const headingCommands = new Set(['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']);
+const sectionCounters = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
+const headingCommands = new Set(['part', 'chapter', ...sectionCounters]);
+const numberingCommands = new Set(['documentclass', 'setcounter', 'addtocounter', 'appendix', 'frontmatter', 'mainmatter', 'backmatter']);
 const marks: Record<string, 'bold' | 'italic' | 'underline'> = {textbf: 'bold', textit: 'italic', emph: 'italic', underline: 'underline'};
+const fontCommands = new Set([
+  'textnormal', 'textrm', 'textsf', 'texttt', 'textmd', 'textup', 'textsl', 'textsc',
+  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge'
+]);
+const structuralCommands = new Map<string, readonly [number, string]>([
+  ['input', [1, 'Included file']], ['include', [1, 'Included file']],
+  ['label', [1, 'Label']], ['maketitle', [0, 'Document title']],
+  ['tableofcontents', [0, 'Table of contents']], ['listoffigures', [0, 'List of figures']],
+  ['listoftables', [0, 'List of tables']], ['bibliography', [1, 'Bibliography']],
+  ['newpage', [0, 'Page break']], ['clearpage', [0, 'Page break']], ['cleardoublepage', [0, 'Page break']],
+  ['addcontentsline', [3, 'Document settings']], ['addtocontents', [2, 'Document settings']],
+  ['setcounter', [2, 'Document settings']], ['addtocounter', [2, 'Document settings']],
+  ['pagenumbering', [1, 'Document settings']], ['phantomsection', [0, 'Document settings']],
+  ['bibliographystyle', [1, 'Document settings']], ['nocite', [1, 'Document settings']],
+  ['appendix', [0, 'Document settings']], ['frontmatter', [0, 'Document settings']],
+  ['mainmatter', [0, 'Document settings']], ['backmatter', [0, 'Document settings']]
+]);
 
 export function escapeLatex(text: string): string {
   return text.replace(/[\\{}$&#%_^~]/g, character => ({'\\': '\\textbackslash{}', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}'}[character] ?? `\\${character}`));
@@ -122,6 +146,56 @@ function mathEnd(source: string, at: number): number {
   return source.length;
 }
 
+function graphicAt(source: string, commandEnd: number): VisualGraphic | undefined {
+  let start = commandEnd + /^[ \t]*/.exec(source.slice(commandEnd))![0].length;
+  const optionsEnd = groupEnd(source, start, '[', ']');
+  const width = optionsEnd === null ? undefined : /(?:^|,)\s*width\s*=\s*([^,]+)/
+    .exec(source.slice(start + 1, optionsEnd - 1))?.[1]?.trim();
+  if (optionsEnd !== null) start = optionsEnd + /^[ \t]*/.exec(source.slice(optionsEnd))![0].length;
+  const end = groupEnd(source, start);
+  if (end === null) return undefined;
+  const path = source.slice(start + 1, end - 1).trim();
+  if (!path || /[\\{}%#$~:\r\n]/.test(path) || path.startsWith('/')) return undefined;
+  return width ? {path, width} : {path};
+}
+
+/** Collect media inside a supported float or an opaque standalone block. */
+export function parseVisualMedia(source: string): VisualMedia[] {
+  const media: VisualMedia[] = [];
+  const wrappers = new Set(['figure', 'figure*', 'center', 'minipage', 'subfigure']);
+  function scan(from: number, to: number, depth: number) {
+    if (depth > 16) return;
+    for (let at = from; at < to;) {
+      if (source[at] === '%') {const end = source.indexOf('\n', at); at = end < 0 ? to : end + 1; continue;}
+      if (source[at] === '{') {at = groupEnd(source, at) ?? to; continue;}
+      if (source[at] === '$' || source.startsWith('\\(', at) || source.startsWith('\\[', at)) {at = mathEnd(source, at); continue;}
+      if (source.startsWith('\\begin{', at)) {
+        const environment = environmentEnd(source, at);
+        if (environment) {
+          if (environment.closed && environment.end <= to) {
+            if (environment.name === 'tikzpicture') media.push({kind: 'tikz', source: source.slice(at, environment.end)});
+            else if (wrappers.has(environment.name)) scan(environment.innerFrom, environment.innerTo, depth + 1);
+          }
+          at = environment.end;
+          continue;
+        }
+      }
+      const command = source[at] === '\\' ? commandAt(source, at) : null;
+      if (command) {
+        if (command.name === 'includegraphics' || command.name === 'includegraphics*') {
+          const graphic = graphicAt(source, command.end);
+          if (graphic) media.push({kind: 'image', graphic});
+        }
+        at = inlineCommandEnd(source, command);
+        continue;
+      }
+      at++;
+    }
+  }
+  scan(0, source.length, 0);
+  return media;
+}
+
 export function parseInline(source: string, depth = 0): InlineNode[] {
   if (depth > 64) return [{kind: 'opaque', source, text: 'Custom formatting'}];
   const nodes: InlineNode[] = [];
@@ -151,10 +225,20 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
         const end = groupEnd(source, command.end);
         if (end !== null) {nodes.push({kind: mark, source: source.slice(at, end), command: command.name, children: parseInline(source.slice(command.end + 1, end - 1), depth + 1)}); at = end; continue;}
       }
+      if (fontCommands.has(command.name) && source[command.end] === '{') {
+        const end = groupEnd(source, command.end);
+        if (end !== null) {
+          // Show the words inside font commands while keeping the original group intact.
+          nodes.push({kind: 'opaque', source: source.slice(at, end), text: command.name, children: parseInline(source.slice(command.end + 1, end - 1), depth + 1)});
+          at = end;
+          continue;
+        }
+      }
       let end = argumentsEnd(source, command.end);
       if (/^verb\*?$/.test(command.name)) {const delimiter = source[command.end]; const close = delimiter ? source.indexOf(delimiter, command.end + 1) : -1; end = close < 0 ? source.length : close + 1;}
       const labels: Record<string, string> = {cite: 'Citation', citep: 'Citation', citet: 'Citation', ref: 'Reference', eqref: 'Reference', label: 'Label', includegraphics: 'Image', input: 'Included file', include: 'Included file', maketitle: 'Document title', tableofcontents: 'Table of contents', clearpage: 'Page break', newpage: 'Page break', '\\': 'Line break'};
-      nodes.push({kind: 'opaque', source: source.slice(at, end), text: labels[command.name] ?? command.name}); at = end; continue;
+      const graphic = /^includegraphics\*?$/.test(command.name) ? graphicAt(source, command.end) : undefined;
+      nodes.push({kind: 'opaque', source: source.slice(at, end), text: graphic ? 'Image' : labels[command.name] ?? command.name, ...(graphic ? {graphic} : {})}); at = end; continue;
     }
     if ('{}&#_^'.includes(character)) {
       // Bare grouping and alignment syntax may affect surrounding text: keep it opaque.
@@ -169,6 +253,42 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
 function protectedBlock(from: number, to: number, label: string): VisualBlock {
   return {kind: 'protected', from, to, contentFrom: from, contentTo: to, label};
 }
+
+function structuralBlock(source: string, from: number, to: number, command: {name: string; end: number}): VisualBlock | null {
+  const definition = structuralCommands.get(command.name);
+  if (!definition) return null;
+  const [argumentCount, label] = definition;
+  let end = command.end;
+  let argument = '';
+  for (let index = 0; index < argumentCount; index++) {
+    const start = end + /^[ \t]*/.exec(source.slice(end))![0].length;
+    const next = groupEnd(source, start);
+    if (next === null || next > to) return null;
+    argument = source.slice(start + 1, next - 1).trim();
+    end = next;
+  }
+  const following = end + /^[ \t]*/.exec(source.slice(end, to))![0].length;
+  if (following < to && !/[\r\n%]/.test(source[following]!)) {
+    // Keep commands embedded in prose opaque. Block commands can share a line.
+    const next = commandAt(source, following)?.name.replace(/\*$/, '');
+    if (!next || (!structuralCommands.has(next) && !headingCommands.has(next) && next !== 'begin')) return null;
+  }
+  return {
+    ...protectedBlock(from, end, label),
+    ...(label === 'Included file' && argument && !/[{}\r\n]/.test(argument) ? {includedPath: argument} : {})
+  };
+}
+
+function blockCaption(source: string): string | undefined {
+  const match = /^[ \t]*\\caption(?:\[[^\]\r\n]*\])?[ \t]*\{/m.exec(source);
+  if (!match) return undefined;
+  const start = match.index + match[0].length - 1;
+  const end = groupEnd(source, start);
+  if (end === null) return undefined;
+  const nodes = parseInline(source.slice(start + 1, end - 1));
+  return nodes.every(node => node.kind === 'text') ? nodes.map(node => node.text).join('') : undefined;
+}
+
 function parseBody(source: string, from: number, to: number): VisualBlock[] {
   const blocks: VisualBlock[] = [];
   let at = from;
@@ -181,11 +301,19 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
     }
     const command = commandAt(source, at);
     if (command && headingCommands.has(command.name.replace(/\*$/, ''))) {
-      const contentStart = command.end + /^[ \t]*/.exec(source.slice(command.end))![0].length;
+      let contentStart = command.end + /^[ \t]*/.exec(source.slice(command.end))![0].length;
+      const shortTitleEnd = groupEnd(source, contentStart, '[', ']');
+      if (shortTitleEnd !== null) contentStart = shortTitleEnd + /^[ \t]*/.exec(source.slice(shortTitleEnd))![0].length;
       const end = groupEnd(source, contentStart);
       if (end !== null && end <= to) {
         blocks.push({kind: 'heading', from: start, to: end, contentFrom: contentStart + 1, contentTo: end - 1, command: command.name}); at = end; continue;
       }
+    }
+    const standalone = command && structuralBlock(source, start, to, command);
+    if (standalone) {
+      blocks.push(standalone);
+      at = standalone.to;
+      continue;
     }
     if (source.startsWith('\\begin{', at)) {
       const environment = environmentEnd(source.slice(0, to), at);
@@ -222,16 +350,18 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
             at = end; continue;
           }
         }
-        const labels: Record<string, string> = {tabular: 'Table', 'tabular*': 'Table', tabularx: 'Table', table: 'Table', figure: 'Figure', equation: 'Equation', 'equation*': 'Equation', align: 'Equations', 'align*': 'Equations', abstract: 'Abstract', tikzpicture: 'Diagram', itemize: 'Custom list', enumerate: 'Custom list', verbatim: 'Verbatim text'};
-        blocks.push(protectedBlock(start, end, closed ? labels[name] ?? name : 'Incomplete LaTeX block')); at = end; continue;
+        const labels: Record<string, string> = {tabular: 'Table', 'tabular*': 'Table', tabularx: 'Table', table: 'Table', 'table*': 'Table', longtable: 'Table', figure: 'Figure', 'figure*': 'Figure', equation: 'Equation', 'equation*': 'Equation', align: 'Equations', 'align*': 'Equations', abstract: 'Abstract', tikzpicture: 'Diagram', itemize: 'Custom list', enumerate: 'Custom list', verbatim: 'Verbatim text'};
+        const label = closed ? labels[name] ?? name : 'Incomplete LaTeX block';
+        const caption = label === 'Table' || label === 'Figure' ? blockCaption(source.slice(innerFrom, innerTo)) : undefined;
+        blocks.push({...protectedBlock(start, end, label), ...(caption ? {caption} : {})}); at = end; continue;
       }
     }
     if (source.startsWith('\\[', at) || source.startsWith('$$', at)) {
       at = Math.min(to, mathEnd(source, at)); blocks.push(protectedBlock(start, at, 'Equation')); continue;
     }
-    // Stop at paragraph boundaries or structural commands, but never inside a group or math.
+    // Stop at paragraph boundaries, display math or structural commands outside groups.
     while (at < to) {
-      if (at > start && (/^\r?\n[ \t]*\r?\n/.test(source.slice(at)) || /^\\(?:begin|end|part|chapter|section|subsection|subsubsection|paragraph|subparagraph|maketitle|tableofcontents)\b/.test(source.slice(at)))) break;
+      if (at > start && (source.startsWith('\\[', at) || source.startsWith('$$', at) || /^\r?\n[ \t]*\r?\n/.test(source.slice(at)) || /^\\(?:begin|end|part|chapter|section|subsection|subsubsection|paragraph|subparagraph|maketitle|tableofcontents)\b/.test(source.slice(at)))) break;
       if (source[at] === '%') {const newline = source.indexOf('\n', at); at = newline < 0 ? to : Math.min(to, newline + 1); continue;}
       if (source[at] === '$' || source.startsWith('\\(', at) || source.startsWith('\\[', at)) {at = Math.min(to, mathEnd(source, at)); continue;}
       if (source[at] === '{') {at = Math.min(to, groupEnd(source, at) ?? to); continue;}
@@ -249,8 +379,9 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
       const raw = source.slice(start, end);
       // Commands which change TeX interpretation must never be edited as prose.
       const unsafe = /\\(?:def|gdef|edef|xdef|let|catcode|newcommand|renewcommand|newenvironment|renewenvironment|if[a-zA-Z]*|else|fi|verb\*?|end|documentclass|usepackage)\b/.test(raw);
-      const onlyOpaque = parseInline(raw).every(node => node.kind === 'opaque');
-      blocks.push(unsafe || onlyOpaque ? protectedBlock(start, end, unsafe ? 'LaTeX block' : parseInline(raw)[0]?.text ?? 'LaTeX block') : {kind: 'paragraph', from: start, to: end, contentFrom: start, contentTo: end});
+      const nodes = parseInline(raw);
+      const onlyOpaque = nodes.every(node => node.kind === 'opaque' && node.text !== 'Equation' && !node.children?.length);
+      blocks.push(unsafe || onlyOpaque ? protectedBlock(start, end, unsafe ? 'LaTeX block' : nodes[0]?.text ?? 'LaTeX block') : {kind: 'paragraph', from: start, to: end, contentFrom: start, contentTo: end});
     }
     if (at === start) at++;
   }
@@ -286,6 +417,102 @@ export function parseVisualDocument(source: string): VisualDocument {
     return {blocks: source.trim() ? [protectedBlock(0, source.length, 'Document setup')] : [], bodyFrom: source.length, bodyTo: source.length, complete: false};
   }
   return {blocks: parseBody(source, bodyFrom, bodyTo), bodyFrom, bodyTo, complete};
+}
+
+/** Find explicit numbering settings outside comments, groups, math and protected environments. */
+function* headingNumberingCommands(source: string, from: number, to: number) {
+  for (let at = from; at < to;) {
+    const character = source[at];
+    if (character === '%') {const next = source.indexOf('\n', at); at = next < 0 ? to : next + 1; continue;}
+    if (character === '{') {at = groupEnd(source, at) ?? to; continue;}
+    if (character === '$' || source.startsWith('\\(', at) || source.startsWith('\\[', at)) {at = mathEnd(source, at); continue;}
+    if (source.startsWith('\\begin{document}', at)) return;
+    if (source.startsWith('\\begin{', at)) {
+      const environment = environmentEnd(source, at);
+      if (environment) {at = environment.end; continue;}
+    }
+    if (character === '\\') {
+      const command = commandAt(source, at);
+      if (command) {
+        if (numberingCommands.has(command.name)) yield {from: at, ...command};
+        at = inlineCommandEnd(source, command);
+        continue;
+      }
+    }
+    at++;
+  }
+}
+
+function romanPart(number: number): string {
+  if (number <= 0 || number > 3999) return String(number);
+  const numerals = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']] as const;
+  let result = '';
+  for (const [value, numeral] of numerals) {
+    result += numeral.repeat(Math.floor(number / value));
+    number %= value;
+  }
+  return result;
+}
+
+/** Preview standard LaTeX heading numbers, keyed by the heading's source offset. */
+export function visualHeadingNumbers(source: string, document: VisualDocument): Map<number, string> {
+  const numbers = new Map<number, string>();
+  const headings = document.blocks.filter(block => block.kind === 'heading');
+  const lastHeading = headings.at(-1);
+  if (!lastHeading) return numbers;
+
+  const preamble = [...headingNumberingCommands(source, 0, document.bodyFrom)];
+  const classCommand = preamble.find(command => command.name === 'documentclass');
+  const documentClass = classCommand && /^\s*(?:\[[^\]]*\]\s*)?\{\s*([\w-]+)\s*\}/.exec(source.slice(classCommand.end))?.[1];
+  const book = documentClass === 'book' || documentClass === 'scrbook' || documentClass === 'extbook';
+  const chaptered = book || /^(?:report|scrreprt|extreport|memoir)$/.test(documentClass ?? '') ||
+    (!/^(?:article|scrartcl|extarticle)$/.test(documentClass ?? '') && headings.some(block => /^chapter\*?$/.test(block.command ?? '')));
+  const names = chaptered ? ['chapter', ...sectionCounters] : sectionCounters;
+  const counters = names.map(() => 0);
+  let part = 0;
+  let depth = chaptered ? 2 : 3;
+  let appendix = false;
+  let mainMatter = true;
+  const commands = [...preamble, ...headingNumberingCommands(source, document.bodyFrom, lastHeading.from)];
+  let cursor = 0;
+
+  for (const heading of headings) {
+    while (commands[cursor] && commands[cursor]!.from < heading.from) {
+      const command = commands[cursor++]!;
+      if (command.name === 'appendix') {
+        appendix = true;
+        counters.fill(0, 0, 2);
+      } else if (command.name === 'mainmatter' || command.name === 'frontmatter' || command.name === 'backmatter') {
+        mainMatter = command.name === 'mainmatter';
+      } else if (command.name === 'setcounter' || command.name === 'addtocounter') {
+        const match = /^\s*\{\s*([a-z]+)\s*\}\s*\{\s*([+-]?\d+)\s*\}/.exec(source.slice(command.end));
+        if (!match) continue;
+        const [, name, raw] = match;
+        const value = Number(raw);
+        if (!Number.isSafeInteger(value)) continue;
+        const index = names.indexOf(name!);
+        const add = command.name === 'addtocounter';
+        if (name === 'secnumdepth') depth = add ? depth + value : value;
+        else if (name === 'part') part = add ? part + value : value;
+        else if (index >= 0) counters[index] = add ? counters[index]! + value : value;
+      }
+    }
+
+    const command = heading.command;
+    if (command === 'part') {
+      if (depth >= (chaptered ? -1 : 0)) numbers.set(heading.from, romanPart(++part));
+      continue;
+    }
+    const index = names.indexOf(command ?? '');
+    if (index < 0 || index + (chaptered ? 0 : 1) > depth || (command === 'chapter' && book && !mainMatter)) continue;
+    counters[index] = counters[index]! + 1;
+    counters.fill(0, index + 1);
+    const label = counters.slice(0, index + 1).map(String);
+    const first = counters[0]!;
+    if (appendix && first >= 0 && first <= 26) label[0] = first ? String.fromCharCode(64 + first) : '';
+    numbers.set(heading.from, label.join('.'));
+  }
+  return numbers;
 }
 
 export function replaceVisualRange(source: string, from: number, to: number, replacement: string): string {

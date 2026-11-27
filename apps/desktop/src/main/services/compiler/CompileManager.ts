@@ -60,10 +60,10 @@ export class CompileManager {
       engine,
       onOutput: () => this.emit({ phase: "running", message: "Compiling", elapsed: Math.round(performance.now() - started) })
     });
-    const pdfUrl = output.success && output.pdfPath ? await this.artifacts.registerPdf(output.pdfPath, outputDirectory) : undefined;
+    const pdfUrl = !output.cancelled && output.pdfPath ? await this.artifacts.registerPdf(output.pdfPath, outputDirectory) : undefined;
     if (pdfUrl && output.synctexPath) {
       // The working SyncTeX file is overwritten or removed by the next build.
-      // Freeze it beside the successful PDF identity before allowing another build.
+      // Freeze it beside the displayed PDF before allowing another build.
       await this.synctex?.registerArtifact(pdfUrl, output.synctexPath, current.project.workspacePath).catch(() => undefined);
     }
     const result: CompileResult = {
@@ -79,7 +79,7 @@ export class CompileManager {
     };
     this.emit({
       phase: output.cancelled ? "cancelled" : output.success ? "success" : "failed",
-      message: output.cancelled ? "Compilation cancelled" : output.success ? "PDF updated" : "Compilation failed",
+      message: output.cancelled ? "Compilation cancelled" : output.success ? "PDF updated" : pdfUrl ? "PDF updated with errors" : "Compilation failed",
       elapsed: output.duration
     });
     return result;

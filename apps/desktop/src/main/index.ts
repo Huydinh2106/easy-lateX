@@ -10,13 +10,16 @@ import { registerAccountIpc } from "./ipc/account.ipc";
 import { channels } from "./ipc/channels";
 import { registerCompilerIpc } from "./ipc/compiler.ipc";
 import { registerFileIpc } from "./ipc/file.ipc";
+import { registerFormulaIpc } from "./ipc/formula.ipc";
 import { registerGitIpc } from "./ipc/git.ipc";
 import { registerProjectIpc } from "./ipc/project.ipc";
 import { registerSettingsIpc } from "./ipc/settings.ipc";
 import { registerSyncTeXIpc } from "./ipc/synctex.ipc";
+import { registerVisualIpc } from "./ipc/visual.ipc";
 import { ArtifactRegistry } from "./services/compiler/ArtifactRegistry";
 import { CompileManager } from "./services/compiler/CompileManager";
 import { DEFAULT_COMPILER_IMAGE, DockerLatexCompiler } from "./services/compiler/DockerLatexCompiler";
+import { TikzPreviewCompiler } from "./services/compiler/TikzPreviewCompiler";
 import { FileManager } from "./services/filesystem/FileManager";
 import { FileWatcher } from "./services/filesystem/FileWatcher";
 import { GitManager } from "./services/git/GitManager";
@@ -32,6 +35,7 @@ app.enableSandbox();
 let mainWindow: BrowserWindow | null = null;
 let watcher: FileWatcher | null = null;
 let compiler: CompileManager | null = null;
+let tikz: TikzPreviewCompiler | null = null;
 let shared: CollaborationManager | null = null;
 let accounts: AccountManager | null = null;
 
@@ -83,6 +87,7 @@ async function bootstrap(): Promise<void> {
   const compilerImage = process.env.EASY_LATEX_DOCKER_IMAGE?.trim() || DEFAULT_COMPILER_IMAGE;
   const synctex = new SyncTeXManager(workspace, files);
   compiler = new CompileManager(new DockerLatexCompiler(compilerImage), workspace, files, settings, artifacts, synctex);
+  tikz = new TikzPreviewCompiler(new DockerLatexCompiler(compilerImage), () => files.getWorkspaceRoot());
   const git = new GitManager(files);
   const getWindow = (): BrowserWindow | null => mainWindow;
   const apiUrl=await settings.get('collaborationApiUrl') || process.env.EASY_LATEX_API_URL || await readReleaseApiUrl(process.resourcesPath);
@@ -112,6 +117,8 @@ async function bootstrap(): Promise<void> {
   registerProjectIpc(workspace, getWindow);
   registerFileIpc(files, workspace, getWindow);
   registerCompilerIpc(compiler, getWindow);
+  registerFormulaIpc(path.join(app.getPath("userData"), "formula-models"), getWindow);
+  registerVisualIpc(files, tikz, getWindow);
   registerSyncTeXIpc(synctex, getWindow);
   registerGitIpc(git, getWindow);
   registerSettingsIpc(settings, getWindow);
@@ -141,6 +148,7 @@ void app.whenReady().then(async () => {
 app.on("before-quit", () => {
   watcher?.stop();
   void compiler?.cancel();
+  void tikz?.close();
   void shared?.cancel();
   shared?.stopUpdates();
   void accounts?.cancel();

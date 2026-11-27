@@ -14,7 +14,12 @@ function plainText(nodes: InlineNode[]): string | null {
 }
 export function documentTitle(source: string): string | null {
   const title = parseDocumentDetails(source).find(detail => detail.name === 'title');
-  return title ? plainText(parseInline(title.content)) : null;
+  if (!title) return null;
+  const lines = title.content.split(/\\\\(?:\[[^\]]*\])?/).map(line => {
+    const text = line.trim().replace(/^\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)\b\s*/, '');
+    return plainText(parseInline(text));
+  });
+  return lines.every(line => line !== null) ? lines.join('\n') : null;
 }
 export function DocumentDetails({source, onChange, onClose, onOpenCode}: {source: string; onChange(source: string): void; onClose(): void; onOpenCode(line: number): void}) {
   const [snapshot] = useState(source);

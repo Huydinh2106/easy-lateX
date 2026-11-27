@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseOutline } from '@easy-latex/latex';
 import type { Account, CompileResult, DoneInput, EditLease, FileRevision, LatexEngine, SharedFile, SharedProject } from '@easy-latex/shared-types';
 import type { LatexEditorHandle } from '../editor/LatexEditor';
 import { DocumentEditor } from '../editor/DocumentEditor';
-import { preserveLastSuccessfulPdf } from '../compile/preserveCompileResult';
+import { preserveLastPdf } from '../compile/preserveCompileResult';
 import { errorMessage, sharedFileTree } from './utils';
 import { WorkspaceFrame, type PanelSettings } from '../../components/WorkspaceFrame';
 import { StatusBar } from '../../components/StatusBar';
@@ -12,6 +12,7 @@ import { ProjectExplorer } from '../project/ProjectExplorer';
 import { CircleAlert, Users, X } from 'lucide-react';
 import { InvitationDialog } from './InvitationDialog';
 import type { PdfViewerJumpTarget } from '../pdf/PdfViewer';
+import { usePreviewPanel } from '../../hooks/usePreviewPanel';
 
 interface Props { project:SharedProject; account:Account; onClose():void; initialInvitationsOpen?:boolean; settings?:PanelSettings; onResize?(key:keyof PanelSettings,value:number,persist:boolean):void; }
 export function SharedWorkspace({project,account,onClose,settings,onResize,initialInvitationsOpen=false}:Props) {
@@ -23,7 +24,7 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
   const [content,setContent]=useState('');const [lease,setLease]=useState<EditLease|null>(null);const [busy,setBusy]=useState(false);
   const [preserved,setPreserved]=useState(false);const [draft,setDraft]=useState<{content:string;baseVersion:number}|null>(null);
   const [error,setError]=useState('');const [notice,setNotice]=useState('');const [history,setHistory]=useState<FileRevision[]|null>(null);
-  const [root,setRoot]=useState('');const [engine,setEngine]=useState<LatexEngine>('pdflatex');const [pdf,setPdf]=useState<CompileResult|null>(null);const [pdfOpen,setPdfOpen]=useState(false);const [compiling,setCompiling]=useState(false);const [stale,setStale]=useState(false);
+  const [root,setRoot]=useState('');const [engine,setEngine]=useState<LatexEngine>('pdflatex');const [pdf,setPdf]=useState<CompileResult|null>(null);const {pdfOpen,setPdfOpen,previewMode,setPreviewMode}=usePreviewPanel();const [compiling,setCompiling]=useState(false);const [stale,setStale]=useState(false);
   const [shareOpen,setShareOpen]=useState(initialInvitationsOpen&&project.role==='owner');
   const [panels,setPanels]=useState<PanelSettings>({explorerWidth:232,pdfWidth:520,problemsHeight:220});
   const [problemsOpen,setProblemsOpen]=useState(false);
@@ -105,12 +106,17 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
     if(l){persist(l.file,contentRef.current,l.file.version);await draftWrites.current;await api.release(l.file.id,l.token);leaseRef.current=null;setLease(null);setDraft({content:contentRef.current,baseVersion:l.file.version});}
     pendingDone.current=null;setPreserved(false);if(activeRef.current)setContent(activeRef.current.content);setNotice('View mode. Any changes not saved to the cloud are kept on this device.');
   };
-  const select=(file:SharedFile)=>run(async()=>{
+  const select=async(file:SharedFile):Promise<boolean>=>{
+    if(file.id===activeRef.current?.id)return true;
+    let opened=false;
+    await run(async()=>{
     if(pendingDone.current)throw new Error('Retry Done before switching files so the cloud save can be confirmed.');
     if(leaseRef.current)await view();
-    const seq=++choice.current;setActiveId(file.id);setCursorLine(1);setContent(file.content);setPreserved(false);setDraft(null);setHistory(null);setNotice('');
+    const seq=++choice.current;setActiveId(file.id);setCursorLine(1);setContent(file.content);setPreserved(false);setDraft(null);setHistory(null);setNotice('');opened=true;
     const d=await api.draft(project.id,file.path);if(live.current&&choice.current===seq)setDraft(d);
-  });
+    });
+    return opened;
+  };
   const acquire=()=>run(async()=>{
     if(!current)return;if(!synchronized)throw new Error('Synchronize with Supabase before requesting Edit.');if(pendingDone.current)throw new Error('Retry Done to confirm the previous cloud save first.');
     const l=await api.acquire(current.id);if(!live.current){await api.release(current.id,l.token);return;}
@@ -139,7 +145,20 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
   const compile=async()=>{
     if(compiling||!root)return;setCompiling(true);setError('');setPdfOpen(true);
     const scope=navigationScope.current;
-    try{const snapshot=await refresh();if(!live.current||scope!==navigationScope.current)return;const source=snapshot.map(f=>({path:f.path,content:f.id===current?.id&&(leaseRef.current||preserved)?contentRef.current:f.content,encoding:f.encoding}));const result=await api.compile(project.id,source,root,engine);if(!live.current||scope!==navigationScope.current)return;if(result.pdfUrl){navigationRequest.current++;setPdfJumpTarget(null);}setPdf(p=>{const next=preserveLastSuccessfulPdf(p,result);pdfRef.current=next;return next;});setStale(!result.success);if(!result.success)setError(result.errors[0]?.message??'Compilation failed.');}
+    try {
+      const snapshot=await refresh();
+      if(!live.current||scope!==navigationScope.current)return;
+      const source=snapshot.map(f=>({path:f.path,content:f.id===current?.id&&(leaseRef.current||preserved)?contentRef.current:f.content,encoding:f.encoding}));
+      const result=await api.compile(project.id,source,root,engine);
+      if(!live.current||scope!==navigationScope.current)return;
+      if(result.pdfUrl){navigationRequest.current++;setPdfJumpTarget(null);}
+      const next=preserveLastPdf(pdfRef.current,result);
+      pdfRef.current=next;
+      setPdf(next);
+      setStale(Boolean(next.pdfUrl&&!result.pdfUrl));
+      if(result.errors.length>0)setProblemsOpen(true);
+      if(!result.success&&!result.cancelled&&result.errors.length===0)setError('Compilation failed.');
+    }
     catch(e){if(live.current&&scope===navigationScope.current)setError(errorMessage(e));}finally{if(live.current&&scope===navigationScope.current)setCompiling(false);}
   };
   const syncToPdf=async(line=cursorLine)=>{
@@ -156,6 +175,7 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
   };
   const leave=()=>run(async()=>{if(pendingDone.current)throw new Error('Retry Done before leaving so the cloud save can be confirmed.');if(leaseRef.current)await view();await draftWrites.current;onClose();});
   const tree=sharedFileTree(files,directories);
+  const visualSources=useMemo(()=>new Map(files.filter(file=>file.encoding==='utf8'&&/\.tex$/i.test(file.path)).map(file=>[file.path,file.content])),[files]);
   const diagnostics=pdf?[...pdf.errors,...pdf.warnings]:[];
   const createFile=async(filePath:string):Promise<string|null>=>{
     let created:string|null=null;
@@ -178,7 +198,8 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
     return imported;
   };
   return <WorkspaceFrame settings={settings??panels} onResize={(key,value,persist)=>{if(onResize)onResize(key,value,persist);else setPanels(p=>({...p,[key]:value}));}}
-    pdfOpen={pdfOpen} pdfUrl={pdf?.pdfUrl} pdfStale={stale} pdfJumpTarget={pdfJumpTarget} onClosePdf={()=>setPdfOpen(false)}
+    pdfOpen={pdfOpen} pdfUrl={pdf?.pdfUrl} pdfStale={stale} pdfHasErrors={Boolean(pdf?.errors.length)} pdfJumpTarget={pdfJumpTarget} onClosePdf={()=>setPdfOpen(false)}
+    previewMode={previewMode}
     problemsOpen={problemsOpen} diagnostics={diagnostics} log={pdf?.log??''} onToggleProblems={()=>setProblemsOpen(!problemsOpen)}
     onSelectDiagnostic={diagnostic=>{const file=files.find(f=>f.path===diagnostic.file?.replace(/^\/workspace\//,''));if(file&&diagnostic.line)void select(file).then(()=>requestAnimationFrame(()=>editor.current?.jumpTo(diagnostic.line!,diagnostic.column)));}}
     status={<StatusBar file={current?.path} engine={engine} git={{available:false,isRepository:false}} collaboration/>}
@@ -191,9 +212,9 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
       }}/>:null}
     </>}
     toolbar={<CompileToolbar project={{name:project.name,workspacePath,rootDocument:root}} texFiles={tree.filter(f=>f.kind==='file'&&f.path.toLowerCase().endsWith('.tex'))}
-      engine={engine} saveState={saveState} compileEvent={{phase:compiling?'running':pdf?(pdf.success?'success':pdf.cancelled?'cancelled':'failed'):'idle',message:compiling?'Compiling…':pdf?(pdf.success?'Compilation complete':pdf.cancelled?'Compilation cancelled':'Compilation failed'):'Ready to compile'}}
-      pdfOpen={pdfOpen} disabled={busy} onShowProjects={()=>void leave()} onSave={()=>void saveCurrent()}
-      onSetRoot={setRoot} onSetEngine={setEngine} onCompile={()=>void compile()} onCancel={()=>void api.cancelCompile().catch(e=>setError(errorMessage(e)))} onTogglePdf={()=>setPdfOpen(!pdfOpen)}
+      engine={engine} saveState={saveState} compileEvent={{phase:compiling?'running':pdf?(pdf.success?'success':pdf.cancelled?'cancelled':'failed'):'idle',message:compiling?'Compiling…':pdf?(pdf.success?'Compilation complete':pdf.cancelled?'Compilation cancelled':pdf.pdfUrl&&!stale?'PDF updated with errors':'Compilation failed'):'Ready to compile'}}
+      previewMode={previewMode} disabled={busy} onShowProjects={()=>void leave()} onSave={()=>void saveCurrent()}
+      onSetRoot={setRoot} onSetEngine={setEngine} onCompile={()=>void compile()} onCancel={()=>void api.cancelCompile().catch(e=>setError(errorMessage(e)))} onPreviewModeChange={setPreviewMode}
       status={<span className="quiet-status" title={`Signed in as ${account.email}`}>{saveState==='failed'?'Save failed':saveState==='saving'?'Saving draft locally…':pendingDone.current?'Saved locally · Cloud save pending':lease?'Saved locally · Click Done to save to cloud':preserved?'Local draft · Request Edit to save to cloud':synchronized?'Saved to cloud':'Connecting to cloud…'}</span>}
       actions={project.role==='owner'?<button className="button button-secondary" type="button" disabled={busy} onClick={()=>setShareOpen(true)}><Users/> Collaborate</button>:<span className="quiet-status"><Users/> Collaboration enabled</span>}/>
     }
@@ -226,7 +247,10 @@ export function SharedWorkspace({project,account,onClose,settings,onResize,initi
         {current?.editor&&!lease?<p className="shared-notice">{current.editor.displayName} is editing. You can keep reading.</p>:null}
         {preserved?<p className="shared-notice">Local draft shown below. Request Edit to compare it with the latest cloud version.</p>:null}
         {draft&&draft.content!==current?.content?<details className="shared-draft"><summary>A saved draft is available {draft.baseVersion!==current?.version?'from an older version':''}</summary><div className="shared-draft-comparison"><label>Latest cloud version<textarea readOnly value={current?.content??''}/></label><label>Your saved draft<textarea readOnly value={draft.content}/></label></div><button className="button button-secondary" type="button" disabled={!lease||busy} onClick={()=>{setContent(draft.content);contentRef.current=draft.content;persist(lease!.file,draft.content,lease!.file.version);setDraft(null);setNotice('Draft restored into your editor. Review it, then click Done to save to the cloud.');}}>Use draft in editor</button></details>:null}
-        <div className="shared-source">{current?.encoding==='base64'?<div className="shared-attachment"><strong>{current.path}</strong><p>Project attachment · View only</p>{/\.(png|jpg|jpeg|svg)$/i.test(current.path)?<img alt={current.path} src={`data:${current.path.endsWith('.svg')?'image/svg+xml':current.path.endsWith('.png')?'image/png':'image/jpeg'};base64,${current.content}`}/>:<p>This attachment is included when the project is compiled.</p>}</div>:current?<DocumentEditor ref={editor} path={current.path} value={content} diagnostics={pdf?[...pdf.errors,...pdf.warnings]:[]} readOnly={!lease||busy||Boolean(pendingDone.current)} onChange={change} onCursorLineChange={setCursorLine} onSave={()=>void saveCurrent()} onSyncToPdf={line=>void syncToPdf(line)}/>:<p>No files yet.</p>}</div>
+        <div className="shared-source">{current?.encoding==='base64'?<div className="shared-attachment"><strong>{current.path}</strong><p>Project attachment · View only</p>{/\.(png|jpg|jpeg|svg)$/i.test(current.path)?<img alt={current.path} src={`data:${current.path.endsWith('.svg')?'image/svg+xml':current.path.endsWith('.png')?'image/png':'image/jpeg'};base64,${current.content}`}/>:<p>This attachment is included when the project is compiled.</p>}</div>:current?<DocumentEditor ref={editor} path={current.path} value={content} diagnostics={pdf?[...pdf.errors,...pdf.warnings]:[]} readOnly={!lease||busy||Boolean(pendingDone.current)}
+          projectFiles={files.filter(file=>file.encoding==='utf8').map(file=>file.path)} onOpenProjectFile={async path=>{const file=files.find(candidate=>candidate.path===path);return file ? select(file) : false;}}
+          visualRoot={root || undefined} visualSources={visualSources} visualLayoutLog={pdf?.success&&pdf.rootDocument===root?pdf.log:undefined}
+          onChange={change} onCursorLineChange={setCursorLine} onSave={()=>void saveCurrent()} onSyncToPdf={line=>void syncToPdf(line)}/>:<p>No files yet.</p>}</div>
         {history?<section className="shared-history" aria-label="File history"><h2>File history</h2>{history.map(r=><details key={r.id}><summary>Version {r.version} · {r.author} · {new Date(r.createdAt).toLocaleString()}</summary><textarea aria-label={`Version ${r.version} content`} readOnly value={r.content}/></details>)}</section>:null}
   </WorkspaceFrame>;
 }

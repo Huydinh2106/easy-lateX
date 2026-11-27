@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountState, SharedProject, OpenProjectResult } from '@easy-latex/shared-types';
 
-const workspace=vi.hoisted(()=>({projectResult:null as OpenProjectResult|null,recentProjects:[{name:'Local paper',workspacePath:'/local/paper',available:true}],settings:{projectsDirectory:'/local',compilerEngine:'pdflatex',explorerWidth:232,pdfWidth:520,problemsHeight:220},error:null,activeFile:null,content:'',clearError:vi.fn(),createProject:vi.fn(),chooseProjectsDirectory:vi.fn(),openProject:vi.fn(),openRecentProject:vi.fn(),forgetRecentProject:vi.fn(),save:vi.fn(),showProjects:vi.fn()}));
+const workspace=vi.hoisted(()=>({projectResult:null as OpenProjectResult|null,recentProjects:[{name:'Local paper',workspacePath:'/local/paper',available:true}],settings:{projectsDirectory:'/local',compilerEngine:'pdflatex',explorerWidth:232,pdfWidth:520,problemsHeight:220},error:null,activeFile:null,files:[],content:'',clearError:vi.fn(),createProject:vi.fn(),chooseProjectsDirectory:vi.fn(),openProject:vi.fn(),openRecentProject:vi.fn(),forgetRecentProject:vi.fn(),save:vi.fn(),showProjects:vi.fn()}));
 vi.mock('../src/renderer/hooks/useWorkspaceController',()=>({useWorkspaceController:()=>workspace}));
 vi.mock('../src/renderer/features/collaboration/SharedWorkspace',()=>({SharedWorkspace:({project,onClose}:{project:SharedProject;onClose():void})=><div><h1>Editing {project.name}</h1><button type="button" onClick={onClose}>Back to projects</button></div>}));
 import { App } from '../src/renderer/App';

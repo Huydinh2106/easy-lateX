@@ -20,7 +20,7 @@ export const easyLatexEditorTheme = [
       fontFamily: "var(--font-mono)",
       fontSize: "13px"
     },
-    ".cm-scroller": { overflow: "auto", lineHeight: "1.65" },
+    ".cm-scroller": { overflow: "auto", lineHeight: "1.65", fontFamily: "inherit" },
     ".cm-content": { padding: "16px 0 40px" },
     ".cm-line": { padding: "0 16px" },
     ".cm-gutters": {

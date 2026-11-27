@@ -15,6 +15,7 @@ export interface PdfViewerJumpTarget {
 interface PdfViewerProps {
   url?: string | undefined;
   stale: boolean;
+  hasCompileErrors?: boolean;
   onClose(): void;
   onInverseSync?: ((input: { page: number; x: number; y: number }) => void) | undefined;
   jumpTarget?: PdfViewerJumpTarget | null | undefined;
@@ -266,7 +267,7 @@ function PdfPage({
   );
 }
 
-export function PdfViewer({ url, stale, onClose, onInverseSync, jumpTarget }: PdfViewerProps) {
+export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync, jumpTarget }: PdfViewerProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const cancelPageEdit = useRef(false);
   const scrollAnchor = useRef<{ number: number; fraction: number } | null>(null);
@@ -391,7 +392,7 @@ export function PdfViewer({ url, stale, onClose, onInverseSync, jumpTarget }: Pd
     const viewport = viewportRef.current;
     if (!viewport) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) { rememberPosition(); setWidth(entry.contentRect.width); }
+      if (entry && entry.contentRect.width > 0) { rememberPosition(); setWidth(entry.contentRect.width); }
     });
     observer.observe(viewport);
     return () => observer.disconnect();
@@ -478,6 +479,7 @@ export function PdfViewer({ url, stale, onClose, onInverseSync, jumpTarget }: Pd
           <FileText aria-hidden="true" />
           <span>PDF</span>
           {stale ? <small>Out of date</small> : null}
+          {url && !stale && hasCompileErrors ? <small title="See Problems for compile errors">With errors</small> : null}
         </div>
         <div className="pdf-controls">
           {document ? <div className="pdf-page-control">

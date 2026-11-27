@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { parseLatexLog } from "@easy-latex/latex";
 import type { LatexEngine } from "@easy-latex/shared-types";
@@ -75,9 +75,9 @@ export function buildDockerRunArguments(request: CompilerRequest, options: Docke
     // BibTeX on a stale, invalid .aux before LaTeX regenerates it. Preview PDFs
     // are separately snapshotted by ArtifactRegistry and survive this cleanup.
     "-gg",
+    "-f",
     "-interaction=nonstopmode",
     "-file-line-error",
-    "-halt-on-error",
     "-synctex=1",
     "-no-shell-escape",
     "-outdir=/output",
@@ -98,6 +98,13 @@ export class DockerLatexCompiler implements CompilerBackend {
   async compile(request: CompilerRequest): Promise<CompilerOutput> {
     if (this.child) throw new Error("A LaTeX compilation is already running");
     await this.assertImageAvailable();
+    const rootBase = path.basename(request.rootDocument, path.extname(request.rootDocument));
+    const pdfPath = path.join(request.outputDirectory, `${rootBase}.pdf`);
+    const synctexPath = path.join(request.outputDirectory, `${rootBase}.synctex.gz`);
+    const logPath = path.join(request.outputDirectory, `${rootBase}.log`);
+    const bibLogPath = path.join(request.outputDirectory, `${rootBase}.blg`);
+    // Docker can fail before latexmk gets a chance to clean the previous build.
+    await Promise.all([pdfPath, synctexPath, logPath, bibLogPath].map(file => rm(file, { force: true })));
     this.cancelled = false;
     const started = performance.now();
     const containerName = `easy-latex-build-${randomUUID()}`;
@@ -141,14 +148,10 @@ export class DockerLatexCompiler implements CompilerBackend {
       this.containerName = null;
     });
 
-    const rootBase = path.basename(request.rootDocument, path.extname(request.rootDocument));
-    const pdfPath = path.join(request.outputDirectory, `${rootBase}.pdf`);
-    const synctexPath = path.join(request.outputDirectory, `${rootBase}.synctex.gz`);
-    const logPath = path.join(request.outputDirectory, `${rootBase}.log`);
     const fileLog = await readFile(logPath, "utf8").catch(() => "");
-    const bibliographyLog = await readFile(path.join(request.outputDirectory, `${rootBase}.blg`), "utf8").catch(() => "");
+    const bibliographyLog = await readFile(bibLogPath, "utf8").catch(() => "");
     const log = `${output}\n${fileLog}\n${bibliographyLog}`.slice(0, MAX_LOG_CHARACTERS);
-    const hasPdf = await access(pdfPath).then(() => true).catch(() => false);
+    const hasPdf = await stat(pdfPath).then(file => file.isFile() && file.size > 0).catch(() => false);
     const hasSyncTeX = await access(synctexPath).then(() => true).catch(() => false);
     const success = !this.cancelled && exitCode === 0 && hasPdf;
     // latexmk can recover during later passes (e.g. create an include's aux

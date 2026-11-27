@@ -4,6 +4,9 @@ import { PanelResizer } from "./PanelResizer";
 import { getPanelLayout } from "./panelLayout";
 import { PdfViewer, type PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { ProblemsPanel } from "../features/problems/ProblemsPanel";
+import { X } from "lucide-react";
+import { AiChatPanel } from "../features/ai/AiChatPanel";
+import type { PreviewMode } from "../hooks/usePreviewPanel";
 
 export type PanelSettings = Pick<AppSettings, "explorerWidth" | "pdfWidth" | "problemsHeight">;
 interface Props {
@@ -15,8 +18,10 @@ interface Props {
   settings: PanelSettings;
   onResize(key: keyof PanelSettings, value: number, persist: boolean): void;
   pdfOpen: boolean;
+  previewMode: PreviewMode;
   pdfUrl?: string | undefined;
   pdfStale: boolean;
+  pdfHasErrors: boolean;
   onClosePdf(): void;
   onInverseSync?(input: { page: number; x: number; y: number }): void;
   pdfJumpTarget?: PdfViewerJumpTarget | null;
@@ -53,15 +58,27 @@ export function WorkspaceFrame(props: Props) {
         <ProblemsPanel diagnostics={props.diagnostics} log={props.log} open={props.problemsOpen} onToggle={props.onToggleProblems} onSelect={props.onSelectDiagnostic}/>
       </main>
       {props.pdfOpen ? <>
-        <PanelResizer label="Resize PDF preview" className="pdf-resizer" orientation="vertical" direction={-1} value={panels.pdfWidth} minimum={360} maximum={panels.pdfMaximum} defaultValue={520}
+        <PanelResizer label="Resize preview panel" className="pdf-resizer" orientation="vertical" direction={-1} value={panels.pdfWidth} minimum={360} maximum={panels.pdfMaximum} defaultValue={520}
           onChange={(value, persist) => props.onResize("pdfWidth", value, persist)} />
-        <PdfViewer
-          url={props.pdfUrl}
-          stale={props.pdfStale}
-          onClose={props.onClosePdf}
-          onInverseSync={props.onInverseSync}
-          jumpTarget={props.pdfJumpTarget}
-        />
+        <section className="preview-panel" aria-label="Document preview and AI">
+          <div className="preview-content" hidden={props.previewMode !== "pdf"}>
+            <PdfViewer
+              url={props.pdfUrl}
+              stale={props.pdfStale}
+              hasCompileErrors={props.pdfHasErrors}
+              onClose={props.onClosePdf}
+              onInverseSync={props.onInverseSync}
+              jumpTarget={props.pdfJumpTarget}
+            />
+          </div>
+          <div className="preview-content preview-ai-content" hidden={props.previewMode !== "ai"}>
+            <header className="panel-heading">
+              <span>AI chat</span>
+              <button className="preview-close" type="button" onClick={props.onClosePdf} aria-label="Close preview panel" title="Close preview panel"><X /></button>
+            </header>
+            <AiChatPanel />
+          </div>
+        </section>
       </> : null}
     </div>
     {props.status}

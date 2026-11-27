@@ -1,6 +1,6 @@
 import type { CompileEvent, CompileOptions, CompileResult } from "./CompileResult";
 import type { FileChangeEvent, FileContent, FileEntry, FileMutationResult, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
-import type { OpenProjectResult, Project, RecentProject } from "./Project";
+import type { LatexEngine, OpenProjectResult, Project, RecentProject } from "./Project";
 import type { AppSettingKey, AppSettings, UserSettingKey } from "./Settings";
 
 export interface SyncTeXForwardInput {
@@ -32,6 +32,10 @@ export interface GitStatus {
   available: boolean;
   isRepository: boolean;
 }
+
+export type FormulaRecognitionResult =
+  | {latex: string}
+  | {error: 'model' | 'recognition' | 'busy'};
 
 export interface DesktopApi {
   auth: {
@@ -73,6 +77,13 @@ export interface DesktopApi {
     build(options?: CompileOptions): Promise<CompileResult>;
     cancel(): Promise<boolean>;
     onEvent(callback: (event: CompileEvent) => void): () => void;
+  };
+  formula: {
+    recognize(pixels: Uint8Array): Promise<FormulaRecognitionResult>;
+  };
+  visual: {
+    readImage(workspacePath: string, file: string): Promise<string>;
+    previewTikz(input: { workspacePath: string; engine: LatexEngine; preamble: string; source: string }): Promise<Uint8Array>;
   };
   synctex: {
     forward(input: SyncTeXForwardInput): Promise<SyncTeXResult>;

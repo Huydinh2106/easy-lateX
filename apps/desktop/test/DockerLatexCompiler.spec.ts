@@ -36,6 +36,7 @@ describe("DockerLatexCompiler", () => {
       "easy-latex-compiler:test",
       "-pdf",
       "-gg",
+      "-f",
       "-no-shell-escape",
       "main.tex"
     ]));

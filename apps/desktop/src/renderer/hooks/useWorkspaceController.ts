@@ -13,8 +13,9 @@ import type {
   SyncTeXInverseInput
 } from "@easy-latex/shared-types";
 import type { SaveState } from "../features/compile/CompileToolbar";
-import { preserveLastSuccessfulPdf } from "../features/compile/preserveCompileResult";
+import { preserveLastPdf } from "../features/compile/preserveCompileResult";
 import type { PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
+import { usePreviewPanel } from "./usePreviewPanel";
 
 const idleCompileEvent: CompileEvent = { phase: "idle", message: "Ready to compile" };
 const defaultSettings: AppSettings = {
@@ -61,7 +62,7 @@ export function useWorkspaceController() {
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
   const [git, setGit] = useState<GitStatus>({ available: true, isRepository: false });
-  const [pdfOpen, setPdfOpen] = useState(false);
+  const { pdfOpen, setPdfOpen, previewMode, setPreviewMode } = usePreviewPanel();
   const [pdfStale, setPdfStale] = useState(false);
   const [problemsOpen, setProblemsOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -157,6 +158,7 @@ export function useWorkspaceController() {
     loadingSequence.current++;
     resetPreview();
     setProjectResult(result);
+    setPreviewMode("ai");
     const tree = await refreshFiles();
     if (generation !== projectGeneration.current) return;
     const first = tree.find((entry) => entry.kind === "file" && entry.path === result.project.rootDocument)
@@ -178,7 +180,7 @@ export function useWorkspaceController() {
     if (generation !== projectGeneration.current) return;
     setGit(gitStatus);
     setSettings(loadedSettings);
-  }, [loadFile, refreshFiles, refreshRecentProjects, resetPreview]);
+  }, [loadFile, refreshFiles, refreshRecentProjects, resetPreview, setPreviewMode]);
 
   const openProject = useCallback(async (): Promise<void> => {
     if (dirtyRef.current && !await save()) return;
@@ -319,7 +321,7 @@ export function useWorkspaceController() {
         rootDocument: projectResult.project.rootDocument
       });
       if (generation !== projectGeneration.current || build !== buildSequence.current) return;
-      const next = preserveLastSuccessfulPdf(compileResultRef.current, result);
+      const next = preserveLastPdf(compileResultRef.current, result);
       if (next.pdfUrl !== compileResultRef.current?.pdfUrl) {
         previewGeneration.current++;
         navigationSequence.current++;
@@ -327,7 +329,7 @@ export function useWorkspaceController() {
       }
       compileResultRef.current = next;
       setCompileResult(next);
-      setPdfStale(!result.success);
+      setPdfStale(Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current)));
       setProblemsOpen(result.errors.length > 0 || result.warnings.length > 0);
     } catch (caught) {
       if (generation !== projectGeneration.current || build !== buildSequence.current) return;
@@ -581,6 +583,8 @@ export function useWorkspaceController() {
     settings,
     git,
     pdfOpen,
+    previewMode,
+    setPreviewMode,
     pdfStale,
     problemsOpen,
     error,

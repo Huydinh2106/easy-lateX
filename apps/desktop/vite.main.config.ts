@@ -5,12 +5,15 @@ export default defineConfig({
     sourcemap: true,
     minify: false,
     lib: {
-      entry: "src/main/index.ts",
-      fileName: () => "main.js",
+      entry: {
+        main: "src/main/index.ts",
+        "formula-recognition-worker": "src/main/services/formula/formulaRecognition.worker.ts"
+      },
+      fileName: (_format, entryName) => `${entryName}.js`,
       formats: ["cjs"]
     },
     rollupOptions: {
-      external: ["electron"]
+      external: ["electron", "onnxruntime-node", "@huggingface/tokenizers"]
     }
   }
 });

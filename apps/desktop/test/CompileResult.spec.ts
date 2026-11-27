@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompileResult } from "@easy-latex/shared-types";
-import { preserveLastSuccessfulPdf } from "../src/renderer/features/compile/preserveCompileResult";
+import { preserveLastPdf } from "../src/renderer/features/compile/preserveCompileResult";
 
 const successful: CompileResult = {
   success: true,
@@ -14,7 +14,7 @@ const successful: CompileResult = {
   log: ""
 };
 
-describe("preserveLastSuccessfulPdf", () => {
+describe("preserveLastPdf", () => {
   it.each([false, true])("keeps the previous PDF when a later build fails (cancelled=%s)", (cancelled) => {
     const failed: CompileResult = {
       success: false,
@@ -27,14 +27,14 @@ describe("preserveLastSuccessfulPdf", () => {
       log: ""
     };
 
-    expect(preserveLastSuccessfulPdf(successful, failed)).toEqual({
+    expect(preserveLastPdf(successful, failed)).toEqual({
       ...failed,
       pdfUrl: successful.pdfUrl
     });
   });
 
-  it("uses a newly successful PDF", () => {
-    const next = { ...successful, pdfUrl: "easy-latex://pdf/next" };
-    expect(preserveLastSuccessfulPdf(successful, next)).toBe(next);
+  it.each([true, false])("uses a newly generated PDF (successful=%s)", (success) => {
+    const next = { ...successful, success, pdfUrl: "easy-latex://pdf/next" };
+    expect(preserveLastPdf(successful, next)).toBe(next);
   });
 });

@@ -11,11 +11,14 @@ import { CompileToolbar } from "./features/compile/CompileToolbar";
 import { ProjectDashboard } from "./features/dashboard/ProjectDashboard";
 import type { LatexEditorHandle } from "./features/editor/LatexEditor";
 import { DocumentEditor } from "./features/editor/DocumentEditor";
+import { useProjectSources } from "./features/editor/visual/useProjectSources";
 import { ProjectExplorer } from "./features/project/ProjectExplorer";
 import { useWorkspaceController } from "./hooks/useWorkspaceController";
 
 export function App() {
   const workspace = useWorkspaceController();
+  const rootPath = workspace.projectResult?.project.rootDocument;
+  const visualSources = useProjectSources(rootPath, workspace.projectResult?.project.workspacePath, workspace.files);
   const collaboration = useCollaborationController();
   const [sharedProject, setSharedProject] = useState<SharedProject | null>(null);
   const [inviteOnOpen, setInviteOnOpen] = useState(false);
@@ -124,8 +127,9 @@ export function App() {
   }
 
   const project = workspace.projectResult.project;
-  return <WorkspaceFrame settings={workspace.settings} onResize={workspace.resizePanel} pdfOpen={workspace.pdfOpen}
-    pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} onClosePdf={() => workspace.setPdfOpen(false)}
+  return <WorkspaceFrame key={project.workspacePath} settings={workspace.settings} onResize={workspace.resizePanel} pdfOpen={workspace.pdfOpen}
+    previewMode={workspace.previewMode}
+    pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} pdfHasErrors={Boolean(workspace.compileResult?.errors.length)} onClosePdf={() => workspace.setPdfOpen(false)}
     onInverseSync={(input) => void workspace.syncFromPdf(input)} pdfJumpTarget={workspace.pdfJumpTarget}
     problemsOpen={workspace.problemsOpen} diagnostics={workspace.diagnostics} log={workspace.compileResult?.log ?? ""}
     onToggleProblems={() => workspace.setProblemsOpen(!workspace.problemsOpen)} onSelectDiagnostic={diagnostic => void workspace.selectDiagnostic(diagnostic)}
@@ -138,7 +142,7 @@ export function App() {
         engine={workspace.settings.compilerEngine}
         saveState={workspace.saveState}
         compileEvent={workspace.compileEvent}
-        pdfOpen={workspace.pdfOpen}
+        previewMode={workspace.previewMode}
         disabled={collaboration.busy}
         actions={<button className="button button-secondary" type="button" disabled={collaboration.busy || ["starting", "running", "cancelling"].includes(workspace.compileEvent.phase)} onClick={() => shareLocal()}><Users /> Collaborate</button>}
         onShowProjects={() => void workspace.showProjects()}
@@ -147,7 +151,7 @@ export function App() {
         onSetEngine={(engine) => void workspace.setEngine(engine)}
         onCompile={() => void workspace.compile()}
         onCancel={() => void workspace.cancelCompile()}
-        onTogglePdf={() => workspace.setPdfOpen(!workspace.pdfOpen)}
+        onPreviewModeChange={workspace.setPreviewMode}
       />}
     explorer={<ProjectExplorer
           files={workspace.files}
@@ -174,6 +178,13 @@ export function App() {
                   path={workspace.activeFile.path}
                   value={workspace.content}
                   diagnostics={workspace.diagnostics}
+                  projectFiles={workspace.files.filter(entry => entry.kind === 'file').map(entry => entry.path)}
+                  onOpenProjectFile={workspace.openFile}
+                  visualRoot={rootPath}
+                  visualSources={visualSources}
+                  visualMediaWorkspace={project.workspacePath}
+                  visualMediaEngine={workspace.settings.compilerEngine}
+                  visualLayoutLog={workspace.compileResult?.success && workspace.compileResult.rootDocument === rootPath ? workspace.compileResult.log : undefined}
                   onChange={workspace.changeContent}
                   onSave={() => void workspace.save()}
                   onCursorLineChange={setCursorLine}

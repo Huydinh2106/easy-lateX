@@ -121,6 +121,13 @@ describe("continuous PDF preview", () => {
     expect(screen.getByText("Out of date")).toBeTruthy();
   });
 
+  it("shows a fresh preview with compilation errors", async () => {
+    render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, hasCompileErrors: true, onClose: vi.fn() }));
+    await screen.findByRole("img", { name: "Page 1" });
+    expect(screen.getByText("With errors")).toBeTruthy();
+    expect(screen.queryByText("Out of date")).toBeNull();
+  });
+
   it("batches pinch deltas per frame and keeps the canvas until the gesture settles", async () => {
     const flushFrame = mockAnimationFrames();
     const view = render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, onClose: vi.fn() }));

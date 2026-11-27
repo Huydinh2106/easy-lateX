@@ -1,12 +1,14 @@
 import { parseVisualDocument, replaceVisualRange, type VisualBlock } from './visualDocument';
 
 export interface VisualEditResult { source: string; focusIndex: number; emptyAt?: number; }
+
 export function setVisualStyle(source: string, block: VisualBlock, style: string): string {
   if (!['paragraph', 'section', 'subsection', 'subsubsection'].includes(style) || block.kind === 'protected' || block.kind === 'item') return source;
   const content = source.slice(block.contentFrom, block.contentTo);
   // Keep starred headings unnumbered when changing their level.
   const command = style + (block.command?.endsWith('*') ? '*' : '');
-  return replaceVisualRange(source, block.from, block.to, style === 'paragraph' ? content : `\\${command}{${content}}`);
+  const argumentsPrefix = block.command ? source.slice(block.from + block.command.length + 1, block.contentFrom) : '{';
+  return replaceVisualRange(source, block.from, block.to, style === 'paragraph' ? content : `\\${command}${argumentsPrefix}${content}}`);
 }
 export function setVisualList(source: string, block: VisualBlock, type: 'itemize' | 'enumerate'): string {
   if (block.kind === 'protected') return source;
@@ -37,7 +39,7 @@ export function splitVisualBlock(source: string, blocks: VisualBlock[], index: n
     }
     return {source: replaceVisualRange(source, block.contentFrom, block.contentTo, `${before}\n\\item ${after}`), focusIndex: index + 1};
   }
-  const left = block.kind === 'heading' ? `\\${block.command}{${before}}` : before;
+  const left = block.kind === 'heading' ? `${source.slice(block.from, block.contentFrom)}${before}}` : before;
   return {source: replaceVisualRange(source, block.from, block.to, `${left}\n\n${after}`), focusIndex: before || block.kind === 'heading' ? index + 1 : index, ...(!after ? {emptyAt: block.from + left.length + 2} : {})};
 }
 /** Backspace at a block boundary joins prose or neighboring items in the same list. */

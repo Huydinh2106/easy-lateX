@@ -26,8 +26,8 @@ export function Dialog({title,description,label,closeLabel='Close dialog',busy=f
     <section ref={ref} className="dashboard-dialog collaboration-dialog" role="dialog" aria-modal="true" aria-label={label} aria-labelledby={label ? undefined : `${id}-title`} aria-describedby={description ? `${id}-description` : undefined} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); if (!busy) onClose(); }
       if (event.key !== 'Tab') return;
-      const controls = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href]') ?? [])]
-        .filter(element => !element.closest('details:not([open])') || element.tagName === 'SUMMARY');
+      const controls = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href], math-field:not([disabled])') ?? [])]
+        .filter(element => !element.closest('[hidden]') && (!element.closest('details:not([open])') || element.tagName === 'SUMMARY'));
       const first = controls[0], last = controls.at(-1);
       if (!first) { event.preventDefault(); return; }
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }

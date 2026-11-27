@@ -318,10 +318,16 @@ IDE decoration. Source text uses the neutral surface and the product token syste
   compile flow and collaboration access rules. Visual mode never grants Edit
   access. File outline navigation works in either mode; protected source and
   preamble locations open at the relevant Code position.
-- The visual surface uses a restrained document sheet, readable document
-  typography and a compact wrapping formatting toolbar. The sheet is a writing
-  projection, not an exact paginated PDF; the footer points to PDF for final layout.
-- Supported edits include prose, headings, bold/italic/underline on selected text,
+- The visual surface fills the editor pane. Page edges and editing blocks have
+  no decorative borders. The toolbar prioritizes undo, redo, bold and formulas.
+  Secondary formatting and document details live in the More menu. The footer
+  points to PDF for final layout.
+- Visual follows static `\input` and `\include` paths in the project as one document.
+  Edits still belong to a single source file. Switching to Code opens the file and
+  position of the selected text or the current visual region. Visual uses the
+  available editor width and flows continuously. TeX determines the final page
+  layout in PDF.
+- Supported edits include prose, headings, bold and underline on selected text,
   simple bulleted/numbered lists, abstract/quote content and existing title,
   author and date fields. Enter splits paragraphs or list items; an empty list
   item exits the list. Shift+Enter inserts a LaTeX line break. Backspace/Delete
@@ -331,17 +337,26 @@ IDE decoration. Source text uses the neutral surface and the product token syste
   preserve every byte. Preambles, comments, custom commands, references and
   unsupported structures are retained, rather than regenerated from HTML.
   Paste accepts plain text and typed LaTeX-special characters are escaped.
+- Drag handles and their arrow keys reorder supported blocks within a file.
+  Moving a heading moves its section and nested headings among its peers. Tables
+  move with their captions and labels. Sections start collapsed, with a visible
+  control beside each heading that contains content. Each move is a single undo
+  step. Simple `\input` and `\include` links open project files.
+- Standard `tabular` tables show their cells, alignment and rules in Visual.
+  Users can edit text inside a cell. The table structure, caption, and labels
+  stay in the source, and unfamiliar table layouts retain the Code fallback.
 - Equations render locally through KaTeX with trust disabled and bounded macro
-  expansion. Unsupported math retains its protected fallback. Math editing,
+  expansion. The local formula panel inserts inline or display math and edits
+  simple existing expressions using a symbol palette. Advanced math, complex
   tables, figures, custom environments, nested/custom lists and arbitrary TeX
-  programming use clearly labelled protected blocks or inline tokens, with a
-  visible Code action at the correct source location. The PDF remains authoritative.
+  use protected blocks or inline tokens with a Code action.
 - Undo/redo, save and formatting shortcuts work in Visual mode. Visual history
   survives a mode switch and resets when an external source replacement arrives.
   Vietnamese IME composition commits after composition ends. View-only fields
   remain readable and editing/insertion controls are disabled.
-- Toolbar controls wrap on narrow editor widths and the document scrolls within
-  its panel. All controls have accessible names, focus states and reduced-motion
+- Visual editing controls share the document header with the mode switch. At
+  narrow widths, controls use compact labels or icons and the document scrolls
+  within its panel. Controls have accessible names, focus states and reduced-motion
   support. Hover is never required to discover the Code action.
 
 ## 10. Save and external changes
@@ -370,7 +385,16 @@ the default failure UI.
 The PDF panel uses PDF.js rendered canvas content. Browser PDF plugins and
 external viewers are not the embedded preview.
 
-Header controls:
+The top toolbar has a PDF/AI switch matching the editor's Code/Visual switch,
+in the former Preview button position. Opening a project selects AI by default.
+PDF preview and AI chat share the same resizable space and only one is visible
+at a time. Compile and source-to-PDF navigation select PDF automatically, even
+while chat is selected. Switching modes preserves the chat draft and PDF viewer.
+Selecting either mode reopens the right panel if it was closed. AI chat currently
+shows an explicit disconnected state and disables sending until an AI service
+is connected.
+
+PDF header controls:
 
 - current page and total pages;
 - editable current-page field for an optional direct jump;
@@ -388,9 +412,10 @@ dimensions at the end of a gesture. Keep at least 420px for the editor or overla
 PDF when the window cannot accommodate all panels; cap Problems to leave source
 visible. The File outline retains its existing horizontal resize handle.
 
-Keep the last successful PDF visible while a new compile runs, fails, or is
-cancelled. Mark it `Out of date` after source changes. A successful compile
-reloads the artifact automatically.
+Keep the current PDF visible while compiling. If compilation creates a PDF, load
+it automatically and show `With errors` if the build reports errors. If the build
+produces no PDF or is cancelled, keep the previous preview and mark it `Out of
+date`. Source changes also mark the preview `Out of date`.
 
 ## 13. Problems and error hierarchy
 

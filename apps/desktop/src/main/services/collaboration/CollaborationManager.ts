@@ -390,7 +390,7 @@ export class CollaborationManager implements CollaborationApi {
       this.checkEpoch(epoch);
       // Keep preview snapshots in a stable directory, then remove the temporary source tree.
       let pdfUrl:string|undefined;
-      if(result.success && result.pdfPath) {
+      if(!result.cancelled && result.pdfPath) {
         const previews=path.join(this.dataDirectory,'previews');await mkdir(previews,{recursive:true});
         const {copyFile}=await import('node:fs/promises'); const pdf=path.join(previews,`${randomUUID()}.pdf`);
         await copyFile(result.pdfPath,pdf);pdfUrl=await this.artifacts.registerPdf(pdf,previews);await unlink(pdf);

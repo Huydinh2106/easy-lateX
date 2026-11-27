@@ -13,7 +13,7 @@ import type { WorkspaceManager } from '../src/main/services/workspace/WorkspaceM
 
 const mapping = (page: number) => `SyncTeX Version:1\nInput:1:/workspace/main.tex\nOutput:pdf\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n{${page}\nh1,5:6578176,13156352:6578176,657817,131563\n}\nPostamble:\n`;
 
-describe('Successful PDF and SyncTeX identity', () => {
+describe('Preview PDF and SyncTeX identity', () => {
   let directory: string, compiler: CompileManager, synctex: SyncTeXManager, artifacts: ArtifactRegistry;
   const build = vi.fn<CompilerBackend['compile']>();
   let result = {success: true, cancelled: false, page: 1, withMapping: true};
@@ -37,11 +37,23 @@ describe('Successful PDF and SyncTeX identity', () => {
   });
   afterEach(async () => { await rm(directory, {recursive: true, force: true}); });
 
-  it.each([false, true])('preserves the successful PDF mapping when a later build fails or is cancelled (%s)', async cancelled => {
+  it('keeps the previous PDF and mapping when a build is cancelled', async () => {
     const first = await compiler.build(); expect(first.pdfUrl).toBeDefined();
-    result = {success: false, cancelled, page: 8, withMapping: true};
+    result = {success: false, cancelled: true, page: 8, withMapping: true};
     const failed = await compiler.build(); expect(failed.pdfUrl).toBeUndefined();
     expect(await readFile(artifacts.resolve(first.pdfUrl!)!, 'utf8')).toBe('PDF build 1');
+    expect((await synctex.forward({pdfUrl: first.pdfUrl!, file: 'main.tex', line: 5})).page).toBe(1);
+  });
+
+  it('publishes a new PDF and mapping from a build with errors', async () => {
+    const first = await compiler.build();
+    result = {success: false, cancelled: false, page: 8, withMapping: true};
+    const next = await compiler.build();
+    expect(next.success).toBe(false);
+    expect(next.pdfUrl).toBeDefined();
+    expect(next.pdfUrl).not.toBe(first.pdfUrl);
+    expect(await readFile(artifacts.resolve(next.pdfUrl!)!, 'utf8')).toBe('PDF build 8');
+    expect((await synctex.forward({pdfUrl: next.pdfUrl!, file: 'main.tex', line: 5})).page).toBe(8);
     expect((await synctex.forward({pdfUrl: first.pdfUrl!, file: 'main.tex', line: 5})).page).toBe(1);
   });
 

@@ -1043,7 +1043,7 @@
 body:has(.panel-resizer[data-dragging="true"]) { user-select: none; }
 body:has(.panel-resizer-vertical[data-dragging="true"]) { cursor: col-resize; }
 body:has(.panel-resizer-horizontal[data-dragging="true"]) { cursor: row-resize; }
-.pdf-overlay .pdf-panel { position: absolute; z-index: 20; top: 0; right: 0; bottom: 0; width: var(--pdf-width); box-shadow: var(--shadow-popover); }
+.pdf-overlay .preview-panel { position: absolute; z-index: 20; top: 0; right: 0; bottom: 0; width: var(--pdf-width); box-shadow: var(--shadow-popover); }
 .pdf-overlay .pdf-resizer { position: absolute; top: 0; right: var(--pdf-width); bottom: 0; width: 6px; }
 .project-explorer { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: var(--color-bg-subtle); border-right: 1px solid var(--color-border-default); }
 .project-files-panel { display: flex; min-width: 0; min-height: 150px; flex: 1 1 auto; flex-direction: column; overflow: hidden; }
@@ -1090,12 +1090,13 @@ body:has(.panel-resizer-horizontal[data-dragging="true"]) { cursor: row-resize; 
 .root-star { width: 12px !important; height: 12px !important; flex: 0 0 12px; margin-left: auto; color: var(--color-text-disabled) !important; stroke-width: 1.5; opacity: 0.6; fill: none !important; }
 .file-row:hover .root-star, .file-row-selected .root-star { opacity: 1; color: var(--color-text-muted) !important; }
 .panel-empty { padding: 24px 16px; color: var(--color-text-muted); font-size: 12px; line-height: 18px; text-align: center; }
-.explorer-context-menu { position: fixed; z-index: 100; display: grid; width: 140px; gap: 1px; padding: 6px; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); box-shadow: var(--shadow-popover); }
-.explorer-context-menu button { display: flex; height: 26px; align-items: center; gap: 8px; padding: 0 8px; color: var(--color-text-primary); background: transparent; border: 0; border-radius: var(--radius-sm); font-size: 12px; text-align: left; cursor: pointer; }
-.explorer-context-menu button:hover { background: var(--color-bg-hover); }
-.explorer-context-menu button.context-danger { color: var(--color-danger); }
-.explorer-context-menu button.context-danger:hover { background: var(--color-danger-soft); }
-.explorer-context-menu svg { width: 13px; height: 13px; stroke-width: 1.5; }
+:is(.explorer-context-menu, .visual-context-menu) { position: fixed; z-index: 100; display: grid; width: 140px; gap: 1px; padding: 6px; background: var(--color-bg-surface); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); box-shadow: var(--shadow-popover); }
+.visual-context-menu { width: 170px; }
+:is(.explorer-context-menu, .visual-context-menu) button { display: flex; height: 26px; align-items: center; gap: 8px; padding: 0 8px; color: var(--color-text-primary); background: transparent; border: 0; border-radius: var(--radius-sm); font-size: 12px; text-align: left; cursor: pointer; }
+:is(.explorer-context-menu, .visual-context-menu) button:hover { background: var(--color-bg-hover); }
+:is(.explorer-context-menu, .visual-context-menu) button.context-danger { color: var(--color-danger); }
+:is(.explorer-context-menu, .visual-context-menu) button.context-danger:hover { background: var(--color-danger-soft); }
+:is(.explorer-context-menu, .visual-context-menu) svg { width: 13px; height: 13px; stroke-width: 1.5; }
 .file-outline-panel { display: flex; min-width: 0; min-height: 120px; flex: 0 0 260px; flex-direction: column; overflow: hidden; background: var(--color-bg-subtle); border-top: 1px solid var(--color-border-default); }
 .file-outline-collapsed { min-height: 31px; }
 .file-outline-resizer { position: relative; height: 3px; flex: 0 0 3px; cursor: row-resize; outline: 0; z-index: 10; }
@@ -1147,6 +1148,24 @@ body:has(.panel-resizer-horizontal[data-dragging="true"]) { cursor: row-resize; 
 .technical-log summary svg { width: 14px; height: 14px; }
 .technical-log pre { max-height: 240px; margin: 0; padding: var(--space-3); overflow: auto; color: var(--color-text-secondary); background: var(--color-bg-subtle); font: 11px/17px var(--font-mono); white-space: pre-wrap; }
 
+.preview-panel { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--color-bg-surface); }
+.preview-close { display: grid; width: 28px; height: 28px; padding: 0; place-items: center; color: var(--color-text-muted); background: transparent; border: 0; border-radius: var(--radius-control); }
+.preview-close:hover { color: var(--color-text-primary); background: var(--color-bg-hover); }
+.preview-close svg { width: 15px; height: 15px; }
+.preview-content { display: grid; min-width: 0; min-height: 0; }
+.preview-ai-content { grid-template-rows: 40px minmax(0, 1fr); }
+.preview-content[hidden] { display: none; }
+.ai-chat-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.ai-chat-empty { display: flex; flex: 1; min-height: 0; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-6); overflow: auto; text-align: center; }
+.ai-chat-empty > svg { width: 28px; height: 28px; color: var(--color-text-muted); }
+.ai-chat-empty strong { font-size: 16px; font-weight: 600; }
+.ai-chat-empty p { max-width: 290px; margin: 0; color: var(--color-text-muted); font-size: 13px; line-height: 1.6; }
+.ai-chat-composer { flex: 0 0 auto; padding: var(--space-4); }
+.ai-chat-status { margin: 0 0 var(--space-3); color: var(--color-text-muted); font-size: 12px; line-height: 1.5; }
+.ai-chat-input { display: flex; align-items: flex-end; gap: var(--space-2); padding: var(--space-3); background: var(--color-bg-subtle); border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); }
+.ai-chat-input:focus-within { border-color: var(--color-focus); }
+.ai-chat-input textarea { flex: 1; min-width: 0; min-height: 66px; max-height: 180px; padding: 0; resize: vertical; color: var(--color-text-primary); background: transparent; border: 0; outline: none; font: inherit; font-size: 13px; line-height: 1.6; }
+.ai-chat-input .button { flex: 0 0 auto; width: 32px; padding: 0; }
 .pdf-panel { display: grid; grid-template-rows: 40px minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--color-bg-subtle); }
 .pdf-toolbar { gap: var(--space-3); background: var(--color-bg-surface); }
 .pdf-title, .pdf-controls { display: flex; align-items: center; }

@@ -42,9 +42,10 @@ The matrix covers Vietnamese, all three engines, BibTeX, Biber, TikZ,
 cancellation.
 
 Compile cleans cached auxiliary state and rebuilds on every click, including after a
-failed build or compiler image upgrade. Problems shows the final LaTeX pass for
-successful builds and includes BibTeX/Biber errors for failed builds. Successful
-PDF previews use a snapshot so a later failed build cannot overwrite them.
+failed build or compiler image upgrade. Compile attempts to finish all passes
+despite errors. A newly generated PDF is shown with a `With errors` label when
+Problems reports errors. Preview snapshots keep the previous PDF available when
+a build produces no PDF or is cancelled.
 
 ## Local projects and files
 
@@ -63,10 +64,15 @@ For the active `.tex` file, the resizable File outline panel tracks parts,
 chapters, sections, and nested subsections while you type. Selecting an entry
 jumps directly to its source line in the editor.
 
+In Visual mode, choose **Formula** and then **Draw** or **Upload image** to
+convert one handwritten or printed equation to editable LaTeX. Review the
+result before inserting it inline or on a separate line. Recognition runs on
+your device. The first conversion downloads the 118 MB [Pix2Text-MFR model](https://huggingface.co/breezedeus/pix2text-mfr), which is saved for offline use.
+
 After compiling, double-click a source line to scroll the PDF preview to its
 typeset position and highlight it. This also works while viewing a cloud project
-without Edit access. The mapping belongs to the displayed PDF, so a failed build
-keeps navigation paired with the last successful preview. Compile again after
+without Edit access. The mapping belongs to the displayed PDF, so navigation stays
+paired with the current preview when a build produces no PDF. Compile again after
 editing source to update the PDF and its positions.
 
 ## Development

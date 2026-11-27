@@ -1,6 +1,7 @@
-import { Check, CircleAlert, FileText, LayoutGrid, LoaderCircle, PanelRight, Play, Save, Square } from "lucide-react";
+import { Check, CircleAlert, FileText, LayoutGrid, LoaderCircle, MessageSquare, Play, Save, Square } from "lucide-react";
 import type { CompileEvent, FileEntry, LatexEngine, Project } from "@easy-latex/shared-types";
 import type { ReactNode } from "react";
+import type { PreviewMode } from "../../hooks/usePreviewPanel";
 
 export type SaveState = "saved" | "modified" | "saving" | "conflict" | "failed";
 
@@ -10,14 +11,14 @@ interface CompileToolbarProps {
   engine: LatexEngine;
   saveState: SaveState;
   compileEvent: CompileEvent;
-  pdfOpen: boolean;
+  previewMode: PreviewMode;
   onShowProjects(): void;
   onSave(): void;
   onSetRoot(path: string): void;
   onSetEngine(engine: LatexEngine): void;
   onCompile(): void;
   onCancel(): void;
-  onTogglePdf(): void;
+  onPreviewModeChange(mode: PreviewMode): void;
   actions?: ReactNode;
   status?: ReactNode;
   disabled?: boolean;
@@ -63,8 +64,12 @@ export function CompileToolbar(props: CompileToolbarProps) {
           {props.saveState === "saving" ? <LoaderCircle className="spin" /> : props.saveState === "saved" ? <Check /> : props.saveState === "modified" ? <Save /> : <CircleAlert />}
           {saveLabel}
         </span>}
-        <button className={`button button-secondary${props.pdfOpen ? " button-selected" : ""}`} type="button" onClick={props.onTogglePdf}>
-          <PanelRight aria-hidden="true" /> PDF
+        <button className="document-mode-switch" type="button" role="switch" aria-label="AI mode" aria-checked={props.previewMode === "ai"}
+          title={props.previewMode === "ai" ? "Switch to PDF preview" : "Switch to AI chat"}
+          onClick={() => props.onPreviewModeChange(props.previewMode === "pdf" ? "ai" : "pdf")}>
+          <span className="document-mode-thumb" aria-hidden="true" />
+          <span className="document-mode-label" aria-hidden="true"><FileText />PDF</span>
+          <span className="document-mode-label" aria-hidden="true"><MessageSquare />AI</span>
         </button>
         {compiling ? (
           <button className="button button-secondary" type="button" onClick={props.onCancel} disabled={props.compileEvent.phase === "cancelling"}>

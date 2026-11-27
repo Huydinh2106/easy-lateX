@@ -24,6 +24,9 @@ const channels = {
   compilerBuild: "compiler:build",
   compilerCancel: "compiler:cancel",
   compilerEvent: "compiler:event",
+  formulaRecognize: "formula:recognize",
+  visualReadImage: "visual:read-image",
+  visualPreviewTikz: "visual:preview-tikz",
   synctexForward: "synctex:forward",
   synctexInverse: "synctex:inverse",
   gitStatus: "git:status",
@@ -122,6 +125,13 @@ export const desktopApi: DesktopApi = {
       ipcRenderer.on(channels.compilerEvent, listener);
       return () => ipcRenderer.removeListener(channels.compilerEvent, listener);
     }
+  },
+  formula: {
+    recognize: pixels => ipcRenderer.invoke(channels.formulaRecognize, pixels)
+  },
+  visual: {
+    readImage: (workspacePath, file) => ipcRenderer.invoke(channels.visualReadImage, workspacePath, file),
+    previewTikz: input => ipcRenderer.invoke(channels.visualPreviewTikz, input)
   },
   synctex: {
     forward: (input) => ipcRenderer.invoke(channels.synctexForward, input),
