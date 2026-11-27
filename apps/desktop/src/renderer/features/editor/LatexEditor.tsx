@@ -1,5 +1,6 @@
-import { Annotation, Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { autocompletion } from "@codemirror/autocomplete";
+import { redo } from "@codemirror/commands";
 import { setDiagnostics, type Diagnostic as CodeMirrorDiagnostic } from "@codemirror/lint";
 import { EditorView, keymap } from "@codemirror/view";
 import { basicSetup } from "codemirror";
@@ -8,8 +9,6 @@ import type { Diagnostic } from "@easy-latex/shared-types";
 import { completeLatex } from "./autocomplete/latexCompletions";
 import { latexLanguage } from "./language/latexLanguage";
 import { easyLatexEditorTheme } from "./theme/editorTheme";
-
-const externalUpdate = Annotation.define<boolean>();
 
 export interface LatexEditorHandle {
   jumpTo(line: number, column?: number): void;
@@ -34,14 +33,80 @@ export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(funct
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const access = useRef(new Compartment());
+  const readOnlyRef = useRef(readOnly);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onCursorLineChangeRef = useRef(onCursorLineChange);
   const onSyncToPdfRef = useRef(onSyncToPdf);
+  readOnlyRef.current = readOnly;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorLineChangeRef.current = onCursorLineChange;
   onSyncToPdfRef.current = onSyncToPdf;
+
+  const createState = (doc: string) => EditorState.create({
+    doc,
+    extensions: [
+      basicSetup,
+      access.current.of([EditorState.readOnly.of(readOnlyRef.current), EditorView.editable.of(!readOnlyRef.current)]),
+      latexLanguage,
+      autocompletion({ override: [completeLatex] }),
+      easyLatexEditorTheme,
+      keymap.of([
+        {
+          key: "Mod-Shift-z",
+          preventDefault: true,
+          run: redo
+        },
+        {
+          key: "Mod-s",
+          preventDefault: true,
+          run: () => { onSaveRef.current(); return true; }
+        },
+        {
+          key: "Mod-Alt-j",
+          preventDefault: true,
+          run: (view) => {
+            const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+            onSyncToPdfRef.current?.(line);
+            return true;
+          }
+        }
+      ]),
+      EditorView.domEventObservers({
+        mousedown: (event, view) => {
+          if (event.button !== 0 || event.detail !== 2) return;
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (pos !== null) {
+            onSyncToPdfRef.current?.(view.state.doc.lineAt(pos).number);
+          }
+        }
+      }),
+      EditorView.domEventHandlers({
+        click: (event, view) => {
+          if (event.altKey) {
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (pos !== null) {
+              const line = view.state.doc.lineAt(pos).number;
+              onSyncToPdfRef.current?.(line);
+              return true;
+            }
+          }
+          return false;
+        }
+      }),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          onChangeRef.current(update.state.doc.toString());
+        }
+        if (update.selectionSet || update.docChanged) {
+          onCursorLineChangeRef.current?.(update.state.doc.lineAt(update.state.selection.main.head).number);
+        }
+      })
+    ]
+  });
+  const createStateRef = useRef(createState);
+  createStateRef.current = createState;
 
   useImperativeHandle(forwardedRef, () => ({
     jumpTo(line, column = 1) {
@@ -58,63 +123,7 @@ export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(funct
 
   useEffect(() => {
     if (!hostRef.current) return;
-    const state = EditorState.create({
-      doc: value,
-      extensions: [
-        basicSetup,
-        access.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
-        latexLanguage,
-        autocompletion({ override: [completeLatex] }),
-        easyLatexEditorTheme,
-        keymap.of([
-          {
-            key: "Mod-s",
-            preventDefault: true,
-            run: () => { onSaveRef.current(); return true; }
-          },
-          {
-            key: "Mod-Alt-j",
-            preventDefault: true,
-            run: (view) => {
-              const line = view.state.doc.lineAt(view.state.selection.main.head).number;
-              onSyncToPdfRef.current?.(line);
-              return true;
-            }
-          }
-        ]),
-        EditorView.domEventObservers({
-          mousedown: (event, view) => {
-            if (event.button !== 0 || event.detail !== 2) return;
-            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-            if (pos !== null) {
-              onSyncToPdfRef.current?.(view.state.doc.lineAt(pos).number);
-            }
-          }
-        }),
-        EditorView.domEventHandlers({
-          click: (event, view) => {
-            if (event.altKey) {
-              const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-              if (pos !== null) {
-                const line = view.state.doc.lineAt(pos).number;
-                onSyncToPdfRef.current?.(line);
-                return true;
-              }
-            }
-            return false;
-          }
-        }),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalUpdate))) {
-            onChangeRef.current(update.state.doc.toString());
-          }
-          if (update.selectionSet || update.docChanged) {
-            onCursorLineChangeRef.current?.(update.state.doc.lineAt(update.state.selection.main.head).number);
-          }
-        })
-      ]
-    });
-    const view = new EditorView({ state, parent: hostRef.current });
+    const view = new EditorView({ state: createStateRef.current(value), parent: hostRef.current });
     viewRef.current = view;
     onCursorLineChangeRef.current?.(view.state.doc.lineAt(view.state.selection.main.head).number);
     return () => {
@@ -130,10 +139,8 @@ export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(funct
   useEffect(() => {
     const view = viewRef.current;
     if (!view || view.state.doc.toString() === value) return;
-    view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: value },
-      annotations: externalUpdate.of(true)
-    });
+    // External updates (Visual mode edits, disk reloads, conflict resets) start a clean undo history.
+    view.setState(createStateRef.current(value));
   }, [value]);
 
   useEffect(() => {
