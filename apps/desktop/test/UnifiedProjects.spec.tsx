@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AccountState, CompileEvent, FileEntry, LatexEngine, OpenProjectResult, RecentProject } from '@easy-latex/shared-types';
+import type { AccountState, FileEntry, OpenProjectResult, RecentProject } from '@easy-latex/shared-types';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class {
@@ -17,7 +17,7 @@ const workspace = vi.hoisted(() => ({
   recentProjects: [] as RecentProject[],
   settings: {
     projectsDirectory: '/local/projects',
-    compilerEngine: 'pdflatex' as LatexEngine,
+    compilerEngine: 'pdflatex',
     explorerWidth: 232,
     pdfWidth: 520,
     problemsHeight: 220
@@ -27,7 +27,7 @@ const workspace = vi.hoisted(() => ({
   files: [] as FileEntry[],
   content: '',
   saveState: 'saved' as const,
-  compileEvent: { phase: 'idle', message: 'Ready to compile' } as CompileEvent,
+  compileEvent: { phase: 'idle', message: 'Ready to compile' },
   compileResult: null,
   diagnostics: [],
   pdfOpen: true,

@@ -1086,7 +1086,7 @@ Cơ bản & 8.0 \\
     fireEvent.focus(host);
     const secondText = [...host.querySelectorAll('span')].find(el => el.textContent?.includes('Second line target.'))!;
     const range = document.createRange();
-    range.setStart(secondText.firstChild!, secondText.textContent!.indexOf('target'));
+    range.setStart(secondText.firstChild!, secondText.textContent.indexOf('target'));
     range.collapse(true);
     const sel = window.getSelection()!;
     sel.removeAllRanges();
