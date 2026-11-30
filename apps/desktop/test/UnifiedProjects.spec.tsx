@@ -211,7 +211,7 @@ describe('Local projects dashboard and covers', () => {
     const view = render(<App />);
     await waitFor(() => expect(auth.state).toHaveBeenCalled());
     expect(screen.queryByRole('combobox', { name: 'LaTeX engine' })).not.toBeInTheDocument();
-    const edit = screen.getByRole('button', { name: 'Edit', exact: true });
+    const edit = screen.getByRole('button', { name: 'Edit' });
     fireEvent.keyDown(edit, { key: 'ArrowDown' });
     const engines = () => within(screen.getByRole('group', { name: 'LaTeX engine' }));
     expect(engines().getByRole('menuitemradio', { name: 'pdfLaTeX', checked: true })).toHaveFocus();
