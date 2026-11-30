@@ -1,12 +1,19 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { app, BrowserWindow, Menu, net, protocol, session, safeStorage, shell, dialog } from "electron";
+import { app, BrowserWindow, Menu, net, protocol, session, safeStorage, shell } from "electron";
 import { config as loadEnvironment } from "dotenv";
 import { AccountManager } from "./services/account/AccountManager";
 import { SecureSessionStorage } from "./services/account/SecureSessionStorage";
 import { normalizeApiUrl, readReleaseApiUrl } from './services/account/ApiConfiguration';
-import { CollaborationManager } from "./services/collaboration/CollaborationManager";
+import { AgentOrchestrator } from "./services/ai/AgentOrchestrator";
+import { CheckpointManager } from "./services/ai/CheckpointManager";
+import { DeviceIdentity } from "./services/ai/DeviceIdentity";
+import { GatewayLlmProvider } from "./services/ai/GatewayLlmProvider";
+import { SessionStore } from "./services/ai/SessionStore";
+import { LatexToolRegistry } from "./services/ai/tools/LatexToolRegistry";
+import { LocalWorkspaceAdapter } from "./services/ai/tools/WorkspaceAdapter";
 import { registerAccountIpc } from "./ipc/account.ipc";
+import { registerAiIpc } from "./ipc/ai.ipc";
 import { channels } from "./ipc/channels";
 import { registerCompilerIpc } from "./ipc/compiler.ipc";
 import { registerFileIpc } from "./ipc/file.ipc";
@@ -19,6 +26,7 @@ import { registerVisualIpc } from "./ipc/visual.ipc";
 import { ArtifactRegistry } from "./services/compiler/ArtifactRegistry";
 import { CompileManager } from "./services/compiler/CompileManager";
 import { DEFAULT_COMPILER_IMAGE, DockerLatexCompiler } from "./services/compiler/DockerLatexCompiler";
+import { PreviewCacheManager } from "./services/compiler/PreviewCacheManager";
 import { TikzPreviewCompiler } from "./services/compiler/TikzPreviewCompiler";
 import { FileManager } from "./services/filesystem/FileManager";
 import { FileWatcher } from "./services/filesystem/FileWatcher";
@@ -36,10 +44,13 @@ let mainWindow: BrowserWindow | null = null;
 let watcher: FileWatcher | null = null;
 let compiler: CompileManager | null = null;
 let tikz: TikzPreviewCompiler | null = null;
-let shared: CollaborationManager | null = null;
 let accounts: AccountManager | null = null;
+let aiChat: AgentOrchestrator | null = null;
+let artifacts: ArtifactRegistry | null = null;
 
 function createWindow(): BrowserWindow {
+  const icon = path.join(app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"), "app-icon.png");
+  app.dock?.setIcon(icon);
   const window = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -47,7 +58,14 @@ function createWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     backgroundColor: "#fafafa",
+    icon,
     title: "Easy LaTeX",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    titleBarOverlay: process.platform === "darwin" ? true : {
+      color: "#00000000",
+      symbolColor: "#525252",
+      height: 44
+    },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -82,38 +100,58 @@ async function bootstrap(): Promise<void> {
     path.join(app.getPath("documents"), "Easy LaTeX")
   );
   await settings.load();
-  const workspace = new WorkspaceManager(files, watcher, settings);
-  const artifacts = new ArtifactRegistry();
+  const previewCache = new PreviewCacheManager(path.join(app.getPath("userData"), "preview-cache"));
+  artifacts = new ArtifactRegistry(previewCache.runtimeSnapshotsDirectory());
+  await artifacts.cleanupRuntimeSnapshots();
+  const workspace = new WorkspaceManager(files, watcher, settings, previewCache, artifacts);
   const compilerImage = process.env.EASY_LATEX_DOCKER_IMAGE?.trim() || DEFAULT_COMPILER_IMAGE;
   const synctex = new SyncTeXManager(workspace, files);
-  compiler = new CompileManager(new DockerLatexCompiler(compilerImage), workspace, files, settings, artifacts, synctex);
+  compiler = new CompileManager(new DockerLatexCompiler(compilerImage), workspace, files, settings, artifacts, synctex, previewCache);
   tikz = new TikzPreviewCompiler(new DockerLatexCompiler(compilerImage), () => files.getWorkspaceRoot());
   const git = new GitManager(files);
   const getWindow = (): BrowserWindow | null => mainWindow;
-  const apiUrl=await settings.get('collaborationApiUrl') || process.env.EASY_LATEX_API_URL || await readReleaseApiUrl(process.resourcesPath);
+  const apiUrl = await settings.get('collaborationApiUrl')
+    || process.env.EASY_LATEX_API_URL
+    || await readReleaseApiUrl(process.resourcesPath)
+    || (!app.isPackaged ? await readReleaseApiUrl(path.join(app.getAppPath(), 'resources')) : '');
 
   accounts = new AccountManager({url:apiUrl},
     new SecureSessionStorage(path.join(app.getPath("userData"),"account-session.json"), {
       available: () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
       encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value)
     }), async url => { await shell.openExternal(url); });
-  shared = new CollaborationManager(accounts, apiUrl, path.join(app.getPath("userData"), "collaboration"), artifacts, async () => {
-    const options = {title: "Share LaTeX project", properties: ["openDirectory"] as Array<"openDirectory">};
-    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
-    return result.canceled ? null : result.filePaths[0] ?? null;
-  }, () => files.getWorkspaceRoot(), async kind => {
-    const options = {title: kind === 'files' ? 'Add Files to Shared Project' : 'Add Folder to Shared Project', properties: kind === 'files' ? ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'> : ['openDirectory'] as Array<'openDirectory'>};
-    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
-    return result.canceled ? [] : result.filePaths;
-  }, () => settings.get('projectsDirectory'));
-  registerAccountIpc(accounts, shared, getWindow, async value=>{
+  const aiApiUrl = process.env.EASY_LATEX_AI_API_URL?.trim() || apiUrl;
+  const usesCustomAiOverride = Boolean(process.env.EASY_LATEX_AI_API_URL?.trim());
+  const aiWorkspaceAdapter = new LocalWorkspaceAdapter(files, workspace, settings, compiler);
+  const aiCheckpoints = new CheckpointManager(aiWorkspaceAdapter);
+  const aiTools = new LatexToolRegistry(aiWorkspaceAdapter);
+  aiChat = new AgentOrchestrator({
+    gateway: new GatewayLlmProvider(
+      aiApiUrl,
+      {
+        getAccessToken: async () => {
+          if (usesCustomAiOverride || !accounts) return null;
+          const state = await accounts.state();
+          if (!state.account) return null;
+          return accounts.accessToken();
+        }
+      },
+      new DeviceIdentity(path.join(app.getPath("userData"), "ai-device.json"))
+    ),
+    sessions: new SessionStore(path.join(app.getPath("userData"), "ai-sessions"), files),
+    adapter: aiWorkspaceAdapter,
+    tools: aiTools,
+    checkpoints: aiCheckpoints
+  });
+  registerAccountIpc(accounts, getWindow, async value=>{
     const url=normalizeApiUrl(value);
-    if((await accounts!.state()).account)throw new Error('Sign out before changing the collaboration server');
+    if((await accounts!.state()).account)throw new Error('Sign out before changing the server');
     await accounts!.cancel();
     await settings.set('collaborationApiUrl',url);
     await accounts!.configure(url);
-    shared!.configure(url);
+    if (!usesCustomAiOverride) aiChat?.configure(url);
   });
+  registerAiIpc(aiChat, getWindow);
   registerProjectIpc(workspace, getWindow);
   registerFileIpc(files, workspace, getWindow);
   registerCompilerIpc(compiler, getWindow);
@@ -125,9 +163,10 @@ async function bootstrap(): Promise<void> {
 
   watcher.subscribe((event) => mainWindow?.webContents.send(channels.fileChanged, event));
   compiler.subscribe((event) => mainWindow?.webContents.send(channels.compilerEvent, event));
+  aiChat.subscribe((event) => mainWindow?.webContents.send(channels.aiEvent, event));
 
-  protocol.handle("easy-latex", (request) => {
-    const artifact = artifacts.resolve(request.url);
+  protocol.handle("easy-latex", async (request) => {
+    const artifact = artifacts?.resolve(request.url) ?? await previewCache.resolveCoverUrl(request.url);
     if (!artifact) return new Response("Not found", { status: 404 });
     return net.fetch(pathToFileURL(artifact).toString());
   });
@@ -149,9 +188,9 @@ app.on("before-quit", () => {
   watcher?.stop();
   void compiler?.cancel();
   void tikz?.close();
-  void shared?.cancel();
-  shared?.stopUpdates();
   void accounts?.cancel();
+  aiChat?.dispose();
+  void artifacts?.cleanupRuntimeSnapshots();
 });
 
 app.on("window-all-closed", () => {

@@ -27,7 +27,7 @@ export function ProblemsPanel({ diagnostics, log, open, onToggle, onSelect }: Pr
               <button key={`${diagnostic.severity}-${diagnostic.file ?? "latex"}-${diagnostic.line ?? 0}-${index}`} type="button" onClick={() => onSelect(diagnostic)}>
                 {diagnostic.severity === "error" ? <CircleAlert className="diagnostic-error" /> : <AlertTriangle className="diagnostic-warning" />}
                 <span className="diagnostic-message">{diagnostic.message}</span>
-                <span className="diagnostic-location">{diagnostic.file ?? "LaTeX"}{diagnostic.line ? `:${diagnostic.line}` : ""}</span>
+                <span className="diagnostic-location" title={diagnostic.file}>{diagnostic.file ?? "LaTeX"}{diagnostic.line ? `:${diagnostic.line}` : ""}</span>
               </button>
             ))}
           </div>

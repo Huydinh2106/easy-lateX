@@ -42,4 +42,23 @@ describe('visual LaTeX table layout', () => {
     expect(parseVisualTable('\\begin{tabular}{lS}\nA & B\\end{tabular}')).toBeNull();
     expect(parseVisualTable('\\begin{tabular}{l}\\begin{tabular}{l}A\\end{tabular}\\end{tabular}')).toBeNull();
   });
+
+  it('ignores commented math delimiters inside multiline cell math', () => {
+    const source = '\\begin{tabular}{ll}\n$x % $ note\n+ y$ & OK \\\\\n\\end{tabular}';
+    const table = parseVisualTable(source)!;
+    expect(table).not.toBeNull();
+    expect(table.rows).toHaveLength(1);
+    expect(table.rows[0]!.cells[0]!.editable).toBe(false);
+    expect(table.rows[0]!.cells[1]!.editable).toBe(true);
+  });
+
+  it('keeps cells editable when escaped symbols or macros are followed by unmatched brackets', () => {
+    const source = '\\begin{tabular}{ll}\n50\\% [0, 1) & A \\& [0, 1) \\\\\n\\alpha [0, 1) & x] \\\\\n\\end{tabular}';
+    const table = parseVisualTable(source)!;
+    expect(table).not.toBeNull();
+    expect(table.rows).toHaveLength(2);
+    expect(table.rows[0]!.cells[0]!.editable).toBe(true);
+    expect(table.rows[0]!.cells[1]!.editable).toBe(true);
+    expect(source.slice(table.rows[0]!.cells[0]!.from, table.rows[0]!.cells[0]!.to)).toBe('50\\% [0, 1)');
+  });
 });

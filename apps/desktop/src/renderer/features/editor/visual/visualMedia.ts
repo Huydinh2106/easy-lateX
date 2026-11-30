@@ -1,12 +1,8 @@
-import type { DesktopApi } from '@easy-latex/shared-types';
 import { visualImageMime, visualImageTypes } from '../../../../visualImages';
 import { stripLatexComments } from './articleLayout';
 
-type TikzInput = Parameters<DesktopApi['visual']['previewTikz']>[0];
-
 export interface VisualMediaContext {
   image(requested: string, sourcePath: string): Promise<string | undefined>;
-  diagram(source: string): Promise<string>;
 }
 
 function projectRelativePath(input: string): string | undefined {
@@ -41,40 +37,26 @@ export function visualGraphicWidth(width: string | undefined): string | undefine
   return length ? length[1]! + (length[2] === 'bp' ? 'pt' : length[2]!) : undefined;
 }
 
-export function createVisualMedia(paths: readonly string[], input: Omit<TikzInput, 'source'>): VisualMediaContext {
+export function createVisualMedia(paths: readonly string[], {workspacePath, preamble}: {workspacePath: string; preamble: string}): VisualMediaContext {
   const files = new Set(paths);
-  const declarations = stripLatexComments(input.preamble).matchAll(/\\graphicspath\s*\{((?:\s*\{[^{}]*\})+\s*)\}/g);
+  const declarations = stripLatexComments(preamble).matchAll(/\\graphicspath\s*\{((?:\s*\{[^{}]*\})+\s*)\}/g);
   const directories = [...declarations].at(-1)?.[1] ?? '';
   const graphicsPaths = [...directories.matchAll(/\{([^{}]+)\}/g)].map(match => match[1]!.trim().replace(/\/?$/, '/'));
   const images = new Map<string, Promise<string>>();
-  const diagrams = new Map<string, Promise<string>>();
-
-  function load(cache: Map<string, Promise<string>>, key: string, request: () => Promise<string>, limit: number) {
-    const saved = cache.get(key);
-    if (saved) return saved;
-    const loading = request().catch(error => {
-      if (cache.get(key) === loading) cache.delete(key);
-      throw error;
-    });
-    cache.set(key, loading);
-    if (cache.size > limit) cache.delete(cache.keys().next().value!);
-    return loading;
-  }
 
   return {
     async image(requested, path) {
       const file = resolveVisualImage(requested, path, files, graphicsPaths);
       if (!file) return undefined;
-      return load(images, file, () => window.desktop.visual.readImage(input.workspacePath, file), 24);
-    },
-    diagram(source) {
-      return load(diagrams, source, async () => {
-        const [pdf, renderer] = await Promise.all([
-          window.desktop.visual.previewTikz({...input, source}),
-          import('./visualTikzImage')
-        ]);
-        return renderer.renderTikzImage(pdf);
-      }, 24);
+      const saved = images.get(file);
+      if (saved) return saved;
+      const loading = window.desktop.visual.readImage(workspacePath, file).catch(error => {
+        if (images.get(file) === loading) images.delete(file);
+        throw error;
+      });
+      images.set(file, loading);
+      if (images.size > 24) images.delete(images.keys().next().value!);
+      return loading;
     }
   };
 }

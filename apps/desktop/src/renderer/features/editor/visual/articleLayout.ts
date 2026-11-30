@@ -67,7 +67,7 @@ function logGeometry(log: string): Pick<ArticleLayout, 'width' | 'height' | 'lef
 export function readArticleLayout(source: string, compiledLog = ''): ArticleLayout | null {
   const preamble = latexPreamble(source);
   const documentClass = /\\documentclass\s*(?:\[([^\]]*)\]\s*)?\{article\}/.exec(preamble);
-  if (!documentClass || /\\(?:twocolumn|onecolumn|newgeometry)\b/.test(source)) return null;
+  if (!documentClass || /\\(?:twocolumn|onecolumn|newgeometry)\b/.test(stripLatexComments(source))) return null;
   const options = (documentClass[1] ?? '').split(',').map(option => option.trim());
   if (options.includes('twocolumn') || options.includes('twoside')) return null;
   const fontOption = options.includes('12pt') ? [12, 14.5] : options.includes('11pt') ? [10.95, 13.6] : [10, 12];

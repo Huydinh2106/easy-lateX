@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,80 @@ const session = {token: 'private-access-token', refreshToken: 'private-refresh-t
 const urlText = (value: string | URL | Request) => typeof value === 'string' ? value : value instanceof URL ? value.href : value.url;
 const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), {status}));
 afterEach(() => vi.restoreAllMocks());
+
+describe('Google account sign-in', () => {
+  const authorization = (input: {redirectTo: string; codeChallenge: string}) => ({
+    url: `https://fixture.supabase.co/auth/v1/authorize?${new URLSearchParams({provider: 'google',
+      redirect_to: input.redirectTo, code_challenge: input.codeChallenge, code_challenge_method: 's256'})}`,
+  });
+
+  it('receives the browser callback over loopback and completes the protected session in main', async () => {
+    const nativeFetch = globalThis.fetch;
+    const store = storage();
+    let challenge: string;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (urlText(url) === `${backendUrl}/auth/google/start`) {
+        const input = JSON.parse(options?.body as string) as {redirectTo: string; codeChallenge: string};
+        expect(Object.keys(input)).toEqual(['redirectTo', 'codeChallenge']);
+        expect(input.redirectTo).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback\/[a-f0-9]{48}$/);
+        expect(input.codeChallenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        challenge = input.codeChallenge;
+        return json(authorization(input));
+      }
+      expect(urlText(url)).toBe(`${backendUrl}/auth/google/exchange`);
+      const input = JSON.parse(options?.body as string) as {code: string; codeVerifier: string};
+      expect(input.code).toBe('auth-code');
+      expect(input.codeVerifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(createHash('sha256').update(input.codeVerifier).digest('base64url')).toBe(challenge);
+      return json(session);
+    });
+    const browser = vi.fn(async (address: string) => {
+      const callback = new URL(new URL(address).searchParams.get('redirect_to')!);
+      const wrong = await nativeFetch(new URL('/auth/callback/wrong', callback));
+      expect(wrong.status).toBe(404);
+      const returned = await nativeFetch(`${callback.href}?code=auth-code`);
+      expect(returned.status).toBe(200);
+      expect(returned.headers.get('cache-control')).toBe('no-store');
+      expect(await returned.text()).toContain('return to Easy LaTeX');
+    });
+    const manager = new AccountManager({url: backendUrl}, store, browser);
+    const state = await manager.signInWithGoogle();
+    expect(state.account).toEqual(account);
+    expect(JSON.stringify(state)).not.toContain(session.token);
+    expect(JSON.stringify(state)).not.toContain(session.refreshToken);
+    expect(await manager.accessToken()).toBe(session.token);
+    expect(browser).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the browser attempt and leaves email sign-in available', async () => {
+    const browser = vi.fn().mockResolvedValue(undefined);
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (urlText(url).endsWith('/auth/google/start')) {
+        return json(authorization(JSON.parse(options?.body as string) as {redirectTo: string; codeChallenge: string}));
+      }
+      expect(urlText(url)).toBe(`${backendUrl}/auth/login`);
+      return json(session);
+    });
+    const manager = new AccountManager({url: backendUrl}, storage(), browser);
+    const attempt = manager.signInWithGoogle();
+    const cancelled = expect(attempt).rejects.toThrow('Sign-in cancelled');
+    await vi.waitFor(() => expect(browser).toHaveBeenCalledOnce());
+    await manager.cancel();
+    await cancelled;
+    expect((await manager.state()).account).toBeNull();
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect((await manager.signIn({email: account.email, password: 'my-password'})).account).toEqual(account);
+  });
+
+  it('does not open a browser address that changes the registered callback', async () => {
+    const browser = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => json(authorization({redirectTo: 'http://127.0.0.1:1234/wrong', codeChallenge: 'bad'})));
+    const manager = new AccountManager({url: backendUrl}, storage(), browser);
+    await expect(manager.signInWithGoogle()).rejects.toThrow('invalid Google sign-in address');
+    expect(browser).not.toHaveBeenCalled();
+    expect((await manager.state()).account).toBeNull();
+  });
+});
 
 describe('Email and password accounts', () => {
   it('signs in through the backend and returns no tokens or password to the renderer', async () => {

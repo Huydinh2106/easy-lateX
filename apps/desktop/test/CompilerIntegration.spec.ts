@@ -76,7 +76,10 @@ integration("Docker compiler integration", () => {
           expect(height).toBeLessThan(90);
         }
         const {fnArray, argsArray} = await page.getOperatorList();
-        expect(fnArray.some((fn, index) => fn === OPS.constructPath && argsArray[index]?.[0] === OPS.stroke)).toBe(true);
+        expect(fnArray.some((fn, index) => {
+          const args: unknown = argsArray[index];
+          return fn === OPS.constructPath && Array.isArray(args) && args[0] === OPS.stroke;
+        })).toBe(true);
         if ("label" in entry) {
           const content = await page.getTextContent();
           const text = content.items.flatMap(item => "str" in item ? [item.str] : []).join(" ");

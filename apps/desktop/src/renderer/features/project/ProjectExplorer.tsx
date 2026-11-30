@@ -15,23 +15,28 @@ import {
   X
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { OutlineItem } from "@easy-latex/latex";
+import type { OutlineEntry } from "../editor/visual/projectOutline";
 import type { FileEntry } from "@easy-latex/shared-types";
 import { FileOutline } from "./FileOutline";
 
 type CreateKind = "file" | "folder";
 
 interface ProjectExplorerProps {
+  projectName: string;
   capabilities?: { createFile: boolean; createDirectory: boolean; move: boolean; remove: boolean; import: boolean };
   disabled?: boolean;
   fileNotes?: Record<string, string>;
   files: FileEntry[];
   selectedPath?: string | undefined;
   rootDocument?: string | undefined;
+  rootChangeDisabled?: boolean;
   outlineFilePath?: string | undefined;
-  outlineItems: OutlineItem[];
+  outlineItems: OutlineEntry[];
+  outlineProjectRoot?: string | undefined;
   outlineActiveLine?: number | undefined;
+  outlineActiveVisualOffset?: number | undefined;
   onOpen(path: string): void;
+  onSetRoot?(path: string): Promise<void>;
   onCreateFile(path: string): Promise<string | null>;
   onCreateDirectory(path: string): Promise<string | null>;
   onMove(sourcePath: string, targetPath: string): Promise<string | null>;
@@ -39,11 +44,12 @@ interface ProjectExplorerProps {
   onImportFiles(destinationDirectory: string): Promise<string[]>;
   onImportFolder(destinationDirectory: string): Promise<string[]>;
   onImportDropped(files: File[], destinationDirectory: string): Promise<string[]>;
-  onSelectOutline(item: OutlineItem): void;
+  onSelectOutline(item: OutlineEntry): void;
 }
 
 interface ContextMenuState {
   entry: FileEntry;
+  trigger: HTMLElement;
   x: number;
   y: number;
 }
@@ -78,11 +84,15 @@ function remapDescendantPath(value: string, source: string, target: string): str
   return value.startsWith(`${source}/`) ? `${target}${value.slice(source.length)}` : value;
 }
 
+function isTexFile(entry: FileEntry): boolean {
+  return entry.kind === "file" && entry.path.toLowerCase().endsWith(".tex");
+}
+
 function FileIcon({ entry, open }: { entry: FileEntry; open?: boolean }) {
   if (entry.kind === "directory") {
     return open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />;
   }
-  return entry.path.toLowerCase().endsWith(".tex") ? (
+  return isTexFile(entry) ? (
     <FileCode2 aria-hidden="true" />
   ) : (
     <FileText aria-hidden="true" />
@@ -124,11 +134,15 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
 
   useEffect(() => {
     if (!contextMenu) return undefined;
+    contextMenuRef.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
     const close = (event: PointerEvent): void => {
       if (!contextMenuRef.current?.contains(event.target as Node)) setContextMenu(null);
     };
     const closeOnKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setContextMenu(null);
+      if (event.key === "Escape") {
+        setContextMenu(null);
+        contextMenu.trigger.focus();
+      }
     };
     window.addEventListener("pointerdown", close);
     window.addEventListener("keydown", closeOnKey);
@@ -164,6 +178,27 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
     setDestinationDirectory(entry.parentPath);
     setSelectedFolder(null);
     props.onOpen(entry.path);
+  }
+
+  function openContextMenu(entry: FileEntry, trigger: HTMLElement, x: number, y: number): void {
+    if (busy || props.disabled || (!permissions.move && !permissions.remove && !(props.onSetRoot && isTexFile(entry)))) return;
+    if (entry.kind === "directory") {
+      setSelectedFolder(entry.path);
+      setDestinationDirectory(entry.path);
+    }
+    setContextMenu({ entry, trigger, x: Math.min(x, window.innerWidth - 180), y: Math.min(y, window.innerHeight - 110) });
+  }
+
+  async function setMainDocument({ entry, trigger }: ContextMenuState): Promise<void> {
+    if (!props.onSetRoot || busy || props.disabled || props.rootChangeDisabled || props.rootDocument === entry.path) return;
+    setContextMenu(null);
+    trigger.focus();
+    setBusy(true);
+    try {
+      await props.onSetRoot(entry.path);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function beginCreate(kind: CreateKind): void {
@@ -290,7 +325,7 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
       <section className="project-files-panel" aria-label="Project file tree">
         <header className="explorer-heading">
           <div className="explorer-heading-main">
-            <span className="explorer-title">Project</span>
+            <h2 className="explorer-title" title={props.projectName}>{props.projectName}</h2>
             <div className="explorer-actions" aria-label="Project file actions">
               {permissions.createFile ? <button type="button" onClick={() => beginCreate("file")} disabled={busy || props.disabled} aria-label="New file" title={`New file in ${destinationLabel}`}><FilePlus2 aria-hidden="true" /></button> : null}
               {permissions.createDirectory ? <button type="button" onClick={() => beginCreate("folder")} disabled={busy || props.disabled} aria-label="New folder" title={`New folder in ${destinationLabel}`}><FolderPlus aria-hidden="true" /></button> : null}
@@ -385,19 +420,19 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
                         style={{ paddingLeft: `${8 + depth(entry.path) * 14}px` }}
                         onClick={() => activate(entry)}
                         onKeyDown={(event) => {
-                          if ((event.key === "Enter" || event.key === " ") && !renaming) {
+                          if (renaming) return;
+                          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                            event.preventDefault();
+                            const row = event.currentTarget.getBoundingClientRect();
+                            openContextMenu(entry, event.currentTarget, row.left + 12, row.bottom);
+                          } else if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
                             activate(entry);
                           }
                         }}
                         onContextMenu={(event) => {
                           event.preventDefault();
-                          if (props.disabled || (!permissions.move && !permissions.remove)) return;
-                          if (entry.kind === "directory") {
-                            setSelectedFolder(entry.path);
-                            setDestinationDirectory(entry.path);
-                          }
-                          setContextMenu({ entry, x: Math.min(event.clientX, window.innerWidth - 180), y: Math.min(event.clientY, window.innerHeight - 110) });
+                          openContextMenu(entry, event.currentTarget, event.clientX, event.clientY);
                         }}
                         onDragStart={(event) => {
                           setContextMenu(null);
@@ -433,7 +468,7 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
                           </form>
                         ) : <span className="file-name">{entry.name}</span>}
                         {props.fileNotes?.[entry.path] ? <small className="file-note" title={props.fileNotes[entry.path]}>{props.fileNotes[entry.path]}</small> : null}
-                        {props.rootDocument === entry.path ? <Star className="root-star" aria-label="Root document" /> : null}
+                        {props.rootDocument === entry.path ? <Star className="root-star" role="img" aria-label="Main document"><title>Main document</title></Star> : null}
                       </div>
                       {isTargetDir ? renderCreateForm() : null}
                     </Fragment>
@@ -448,7 +483,9 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
       <FileOutline
         filePath={props.outlineFilePath}
         items={props.outlineItems}
+        projectRoot={props.outlineProjectRoot}
         activeLine={props.outlineActiveLine}
+        activeVisualOffset={props.outlineActiveVisualOffset}
         height={outlineHeight}
         onHeightChange={(height) => {
           const maximum = Math.max(120, (explorerRef.current?.clientHeight ?? 640) - 150);
@@ -458,7 +495,12 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
       />
 
       {contextMenu ? (
-        <div ref={contextMenuRef} className="explorer-context-menu" role="menu" style={{ left: contextMenu.x, top: contextMenu.y }}>
+        <div ref={contextMenuRef} className="explorer-context-menu" role="menu" style={{ left: contextMenu.x, top: contextMenu.y }} onBlur={(event) => {
+          if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setContextMenu(null);
+        }}>
+          {props.onSetRoot && isTexFile(contextMenu.entry) ? <button type="button" role="menuitem"
+            disabled={busy || props.disabled || props.rootChangeDisabled || contextMenu.entry.path === props.rootDocument}
+            onClick={() => void setMainDocument(contextMenu)}><Star aria-hidden="true" />Set as Main Document</button> : null}
           {permissions.move ? <button type="button" role="menuitem" onClick={() => {
             setRenamePath(contextMenu.entry.path);
             setRenameName(contextMenu.entry.name);

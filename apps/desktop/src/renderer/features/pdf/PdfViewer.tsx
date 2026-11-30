@@ -1,7 +1,7 @@
 import { FileText, Maximize2, Minus, Plus, X } from "lucide-react";
 import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -16,6 +16,7 @@ interface PdfViewerProps {
   url?: string | undefined;
   stale: boolean;
   hasCompileErrors?: boolean;
+  toolbarAction?: ReactNode;
   onClose(): void;
   onInverseSync?: ((input: { page: number; x: number; y: number }) => void) | undefined;
   jumpTarget?: PdfViewerJumpTarget | null | undefined;
@@ -149,7 +150,7 @@ function PdfPage({
   estimatedSize: { width: number; height: number };
   viewportRef: RefObject<HTMLDivElement | null>;
   onPageClick?(event: React.MouseEvent<HTMLDivElement>, pageNumber: number): void;
-  highlight?: { x: number; y: number } | null;
+  highlight?: { x: number; y: number; nonce: number } | null;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
@@ -244,36 +245,51 @@ function PdfPage({
           aria-hidden="true"
         />
       ) : null}
-      {highlight ? (
-        <>
-          <div
-            className="pdf-synctex-line-highlight"
-            style={{ top: `${highlight.y * scale - 12}px` }}
-            aria-hidden="true"
-          />
-          <div
-            className="pdf-synctex-highlight"
-            style={{
-              left: `${highlight.x * scale}px`,
-              top: `${highlight.y * scale}px`
-            }}
-            aria-hidden="true"
-          />
-        </>
-      ) : null}
+      {highlight ? (() => {
+        const lineHeight = Math.max(14, Math.round(14 * scale));
+        const centerY = (highlight.y + 5) * scale;
+        return (
+          <>
+            <div
+              key={`line-${highlight.nonce}`}
+              className="pdf-synctex-line-highlight"
+              style={{ top: `${centerY - lineHeight / 2}px`, height: `${lineHeight}px` }}
+              aria-hidden="true"
+            />
+            <div
+              key={`dot-${highlight.nonce}`}
+              className="pdf-synctex-highlight"
+              style={{
+                left: `${highlight.x * scale}px`,
+                top: `${centerY}px`
+              }}
+              aria-hidden="true"
+            />
+          </>
+        );
+      })() : null}
       {error ? <div className="pdf-page-message pdf-error">Page {number}: {error}</div> : null}
       {!page && !error ? <div className="pdf-page-message">Page {number}</div> : null}
     </div>
   );
 }
 
-export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync, jumpTarget }: PdfViewerProps) {
+export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose, onInverseSync, jumpTarget }: PdfViewerProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const cancelPageEdit = useRef(false);
   const scrollAnchor = useRef<{ number: number; fraction: number } | null>(null);
+  const restoreWhenVisible = useRef(false);
   const zoomAnchor = useRef<{ number: number; x: number; y: number; clientX: number; clientY: number } | null>(null);
+  const activeJumpRef = useRef<{ target: PdfViewerJumpTarget; until: number } | null>(null);
+  const appliedJump = useRef<number | null>(null);
   const cancelPinch = useRef<() => void>(() => {});
-  const [loaded, setLoaded] = useState<{ url: string; document: PDFDocumentProxy; size: { width: number; height: number } } | null>(null);
+  const [loaded, setLoaded] = useState<{
+    url: string;
+    task: ReturnType<typeof getDocument>;
+    document: PDFDocumentProxy;
+    size: { width: number; height: number };
+  } | null>(null);
+  const displayed = useRef<typeof loaded>(null);
   const [page, setPage] = useState(1);
   const [pageDraft, setPageDraft] = useState("");
   const [editingPage, setEditingPage] = useState(false);
@@ -281,8 +297,10 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
   const [manualScale, setManualScale] = useState<number | null>(null);
   const [pinchRenderScale, setPinchRenderScale] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [highlight, setHighlight] = useState<{ page: number; x: number; y: number } | null>(null);
-  const document = loaded && loaded.url === url ? loaded.document : null;
+  const [highlight, setHighlight] = useState<{ page: number; x: number; y: number; nonce: number } | null>(null);
+  const document = url && !error ? loaded?.document ?? null : null;
+  const currentDocument = loaded?.url === url ? document : null;
+  const outOfDate = stale || Boolean(document && !currentDocument);
   const size = loaded?.size ?? { width: 595, height: 842 };
   const fitScale = Math.max(0.1, (width - 32) / size.width);
   const scale = manualScale ?? fitScale;
@@ -290,9 +308,25 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
 
   useLayoutEffect(() => { scaleRef.current = scale; }, [scale]);
 
+  const scrollToTarget = (viewport: HTMLDivElement, target: PdfViewerJumpTarget, currentScale: number, smooth: boolean): boolean => {
+    const frame = viewport.querySelector<HTMLElement>(`[data-page-number="${target.page}"]`);
+    if (!frame) return false;
+    const bounds = frame.getBoundingClientRect();
+    const viewportBounds = viewport.getBoundingClientRect();
+    const top = Math.max(0, viewport.scrollTop + bounds.top - viewportBounds.top + target.y * currentScale - viewport.clientHeight / 2);
+    const left = Math.max(0, viewport.scrollLeft + bounds.left - viewportBounds.left + target.x * currentScale - viewport.clientWidth / 2);
+    if (smooth && typeof viewport.scrollTo === "function") {
+      viewport.scrollTo({ top, left, behavior: "smooth" });
+    } else {
+      viewport.scrollTop = top;
+      viewport.scrollLeft = left;
+    }
+    return true;
+  };
+
   const rememberPosition = () => {
     const viewport = viewportRef.current;
-    if (!viewport) return;
+    if (!viewport || restoreWhenVisible.current) return;
     const top = viewport.getBoundingClientRect().top;
     for (const frame of viewport.querySelectorAll<HTMLElement>("[data-page-number]")) {
       const bounds = frame.getBoundingClientRect();
@@ -303,12 +337,42 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
     }
   };
 
+  const updateCurrentPage = () => {
+    if (activeJumpRef.current && Date.now() < activeJumpRef.current.until) return;
+    rememberPosition();
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const bounds = viewport.getBoundingClientRect();
+    if (bounds.height <= 0) return;
+    const readingLine = bounds.top + bounds.height * 0.5;
+    for (const frame of viewport.querySelectorAll<HTMLElement>("[data-page-number]")) {
+      if (frame.getBoundingClientRect().bottom >= readingLine) {
+        setPage(Number(frame.dataset.pageNumber));
+        break;
+      }
+    }
+  };
+
+  const restorePosition = () => {
+    const viewport = viewportRef.current;
+    const anchor = scrollAnchor.current;
+    if (!viewport || !anchor) return;
+    const frame = viewport.querySelector(`[data-page-number="${anchor.number}"]`) ?? viewport.querySelector(".pdf-page:last-child");
+    if (!frame) return;
+    const bounds = frame.getBoundingClientRect();
+    restoreWhenVisible.current = bounds.height <= 0;
+    if (restoreWhenVisible.current) return;
+    viewport.scrollTop += bounds.top - viewport.getBoundingClientRect().top + bounds.height * anchor.fraction;
+    updateCurrentPage();
+  };
+
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const pointer = zoomAnchor.current;
     zoomAnchor.current = null;
     const pointedPage = pointer && viewport?.querySelector(`[data-page-number="${pointer.number}"]`);
     if (viewport && pointer && pointedPage) {
+      activeJumpRef.current = null;
       const bounds = pointedPage.getBoundingClientRect();
       const viewportBounds = viewport.getBoundingClientRect();
       viewport.scrollLeft += bounds.left + bounds.width * pointer.x - viewportBounds.left - pointer.clientX;
@@ -316,12 +380,13 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
       scrollAnchor.current = null;
       return;
     }
-    const anchor = scrollAnchor.current;
-    const frame = anchor && viewport?.querySelector(`[data-page-number="${anchor.number}"]`);
-    if (viewport && anchor && frame) {
-      const bounds = frame.getBoundingClientRect();
-      viewport.scrollTop += bounds.top - viewport.getBoundingClientRect().top + bounds.height * anchor.fraction;
+    const activeJump = activeJumpRef.current;
+    if (viewport && document && activeJump && Date.now() < activeJump.until) {
+      scrollAnchor.current = null;
+      scrollToTarget(viewport, activeJump.target, scale, false);
+      return;
     }
+    if (document) restorePosition();
   }, [scale, document]);
 
   useEffect(() => {
@@ -342,6 +407,7 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
     };
     cancelPinch.current = cancel;
     const onWheel = (event: WheelEvent) => {
+      activeJumpRef.current = null;
       // Chromium exposes trackpad pinch gestures as Ctrl+wheel. Leave ordinary
       // two-finger scrolling, including horizontal scrolling, to the viewport.
       if (!event.ctrlKey) return;
@@ -386,13 +452,22 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
       cancel();
       cancelPinch.current = () => {};
     };
-  }, [document]);
+  }, [document, url]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry && entry.contentRect.width > 0) { rememberPosition(); setWidth(entry.contentRect.width); }
+      if (entry && entry.contentRect.width > 0) {
+        if (activeJumpRef.current && Date.now() < activeJumpRef.current.until) {
+          scrollAnchor.current = null;
+        } else if (restoreWhenVisible.current && scrollAnchor.current) {
+          restorePosition();
+        } else {
+          rememberPosition();
+        }
+        setWidth(entry.contentRect.width);
+      }
     });
     observer.observe(viewport);
     return () => observer.disconnect();
@@ -401,58 +476,68 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
   useEffect(() => {
     setError(null);
     setEditingPage(false);
-    setPage(1);
-    scrollAnchor.current = null;
-    if (viewportRef.current) viewportRef.current.scrollTop = 0;
-    if (!url) { setLoaded(null); return; }
+    activeJumpRef.current = null;
+    if (!url) {
+      setLoaded(null);
+      setPage(1);
+      scrollAnchor.current = null;
+      restoreWhenVisible.current = false;
+      appliedJump.current = null;
+      if (viewportRef.current) {
+        viewportRef.current.scrollTop = 0;
+        viewportRef.current.scrollLeft = 0;
+      }
+      return;
+    }
+    if (displayed.current?.url === url) return;
     let disposed = false;
     const task = getDocument({ url });
     void task.promise.then(async (pdf) => {
+      if (disposed) return;
       const first = await pdf.getPage(1);
+      if (disposed) return;
       const viewport = first.getViewport({ scale: 1 });
-      if (!disposed) setLoaded({ url, document: pdf, size: { width: viewport.width, height: viewport.height } });
+      rememberPosition();
+      setPage((previous) => Math.min(previous, pdf.numPages));
+      setLoaded({ url, task, document: pdf, size: { width: viewport.width, height: viewport.height } });
     }).catch((caught: unknown) => {
-      if (!disposed) setError(caught instanceof Error ? caught.message : "Could not load the compiled PDF");
+      if (disposed) return;
+      rememberPosition();
+      setError(caught instanceof Error ? caught.message : "Could not load the compiled PDF");
     });
-    return () => { disposed = true; void task.destroy(); };
+    return () => {
+      disposed = true;
+      if (displayed.current?.task !== task) void task.destroy();
+    };
   }, [url]);
 
+  // The displayed PDF owns its loading task until its pages are replaced.
+  useLayoutEffect(() => { displayed.current = loaded; }, [loaded]);
   useEffect(() => {
-    if (!jumpTarget || !document || !viewportRef.current) { setHighlight(null); return; }
+    if (loaded) return () => { void loaded.task.destroy(); };
+  }, [loaded]);
+
+  useEffect(() => {
+    if (!jumpTarget || !currentDocument || !viewportRef.current) {
+      activeJumpRef.current = null;
+      setHighlight(null);
+      return;
+    }
+    if (appliedJump.current === jumpTarget.nonce) return;
     const viewport = viewportRef.current;
-    const frame = viewport.querySelector<HTMLElement>(`[data-page-number="${jumpTarget.page}"]`);
-    if (frame) {
-      const bounds = frame.getBoundingClientRect();
-      const viewportBounds = viewport.getBoundingClientRect();
-      const top = Math.max(0, viewport.scrollTop + bounds.top - viewportBounds.top + jumpTarget.y * scaleRef.current - viewport.clientHeight / 2);
-      const left = Math.max(0, viewport.scrollLeft + bounds.left - viewportBounds.left + jumpTarget.x * scaleRef.current - viewport.clientWidth / 2);
-      if (typeof viewport.scrollTo === "function") {
-        viewport.scrollTo({ top, left, behavior: "smooth" });
-      } else {
-        viewport.scrollTop = top;
-        viewport.scrollLeft = left;
-      }
-    } else { setHighlight(null); return; }
+    if (!scrollToTarget(viewport, jumpTarget, scaleRef.current, true)) {
+      activeJumpRef.current = null;
+      setHighlight(null);
+      return;
+    }
+    appliedJump.current = jumpTarget.nonce;
+    scrollAnchor.current = null;
+    activeJumpRef.current = { target: jumpTarget, until: Date.now() + 800 };
     setPage(jumpTarget.page);
-    setHighlight({ page: jumpTarget.page, x: jumpTarget.x, y: jumpTarget.y });
+    setHighlight({ page: jumpTarget.page, x: jumpTarget.x, y: jumpTarget.y, nonce: jumpTarget.nonce });
     const timer = setTimeout(() => setHighlight(null), 2500);
     return () => clearTimeout(timer);
-  }, [jumpTarget, document]);
-
-  const updateCurrentPage = () => {
-    rememberPosition();
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const bounds = viewport.getBoundingClientRect();
-    const readingLine = bounds.top + bounds.height * 0.5;
-    const pages = viewport.querySelectorAll<HTMLElement>("[data-page-number]");
-    for (const frame of pages) {
-      if (frame.getBoundingClientRect().bottom >= readingLine) {
-        setPage(Number(frame.dataset.pageNumber));
-        break;
-      }
-    }
-  };
+  }, [jumpTarget, currentDocument]);
 
   const jumpToPage = () => {
     if (cancelPageEdit.current) { setEditingPage(false); return; }
@@ -465,6 +550,7 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
   };
 
   const handlePageClick = (event: React.MouseEvent<HTMLDivElement>, pageNumber: number) => {
+    if (!currentDocument) return;
     const frame = event.currentTarget;
     const bounds = frame.getBoundingClientRect();
     const clickX = (event.clientX - bounds.left) / scale;
@@ -475,11 +561,10 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
   return (
     <aside className="pdf-panel" aria-label="PDF preview">
       <header className="pdf-toolbar">
-        <div className="pdf-title" title="SyncTeX: Double-click or ⌘-click PDF to jump to source">
-          <FileText aria-hidden="true" />
-          <span>PDF</span>
-          {stale ? <small>Out of date</small> : null}
-          {url && !stale && hasCompileErrors ? <small title="See Problems for compile errors">With errors</small> : null}
+        <div className="pdf-toolbar-start">
+          {toolbarAction}
+          {outOfDate ? <small className="pdf-result-badge" title="Out of date">Out of date</small> : null}
+          {url && !outOfDate && hasCompileErrors ? <small className="pdf-result-badge" title="See Problems for compile errors">With errors</small> : null}
         </div>
         <div className="pdf-controls">
           {document ? <div className="pdf-page-control">
@@ -491,18 +576,18 @@ export function PdfViewer({ url, stale, hasCompileErrors, onClose, onInverseSync
               }} />
             <span>/ {document.numPages}</span>
           </div> : <span>—</span>}
-          <button type="button" disabled={!document} onClick={() => { cancelPinch.current(); rememberPosition(); setManualScale(Math.max(0.25, scale - 0.1)); }} aria-label="Zoom out" title="Zoom out"><Minus /></button>
+          <button type="button" disabled={!document} onClick={() => { activeJumpRef.current = null; cancelPinch.current(); rememberPosition(); setManualScale(Math.max(0.25, scale - 0.1)); }} aria-label="Zoom out" title="Zoom out"><Minus /></button>
           <span className="pdf-zoom-value" title="Pinch on the trackpad or Ctrl+scroll to zoom">{Math.round(scale * 100)}%</span>
-          <button type="button" disabled={!document} onClick={() => { cancelPinch.current(); rememberPosition(); setManualScale(Math.min(3, scale + 0.1)); }} aria-label="Zoom in" title="Zoom in"><Plus /></button>
-          <button type="button" disabled={!document} onClick={() => { cancelPinch.current(); rememberPosition(); setManualScale(null); }} aria-label="Fit PDF to width" aria-pressed={manualScale === null} title="Fit to width"><Maximize2 /></button>
+          <button type="button" disabled={!document} onClick={() => { activeJumpRef.current = null; cancelPinch.current(); rememberPosition(); setManualScale(Math.min(3, scale + 0.1)); }} aria-label="Zoom in" title="Zoom in"><Plus /></button>
+          <button type="button" disabled={!document} onClick={() => { activeJumpRef.current = null; cancelPinch.current(); rememberPosition(); setManualScale(null); }} aria-label="Fit PDF to width" aria-pressed={manualScale === null} title="Fit to width"><Maximize2 /></button>
           <button type="button" onClick={onClose} aria-label="Close PDF preview" title="Close PDF preview"><X /></button>
         </div>
       </header>
-      <div ref={viewportRef} className="pdf-viewport" tabIndex={0} role="region" aria-label="PDF pages · Scroll to browse" onScroll={updateCurrentPage}>
+      <div ref={viewportRef} className="pdf-viewport" tabIndex={0} role="region" aria-label="PDF pages · Scroll to browse" onScroll={updateCurrentPage} onPointerDown={() => { activeJumpRef.current = null; }} onKeyDown={() => { activeJumpRef.current = null; }}>
         {!url ? <div className="pdf-empty"><FileText /><strong>No PDF yet</strong><span>Compile the root document to create a preview.</span></div> : null}
         {url && !document && !error ? <div className="pdf-empty"><span className="loader" /><strong>Loading PDF…</strong></div> : null}
         {error ? <div className="pdf-empty pdf-error"><strong>PDF preview failed</strong><span>{error}</span></div> : null}
-        {document && !error ? <div className="pdf-pages" key={url}>
+        {document ? <div className="pdf-pages" key={loaded?.url}>
           {Array.from({ length: document.numPages }, (_, index) => (
             <PdfPage
               key={index + 1}

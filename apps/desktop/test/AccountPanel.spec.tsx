@@ -26,7 +26,7 @@ describe('Email account forms', () => {
     const configure = vi.fn().mockResolvedValue(next), onChanged = vi.fn();
     window.desktop = {auth: {configure}} as unknown as DesktopApi;
     render(<AccountPanel state={state} onChanged={onChanged}/>);
-    fireEvent.change(screen.getByLabelText('Collaboration server'), {target: {value: 'https://api.example.com'}});
+    fireEvent.change(screen.getByLabelText('Server URL'), {target: {value: 'https://api.example.com'}});
     fireEvent.click(screen.getByRole('button', {name: 'Save server'}));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(next));
     expect(configure).toHaveBeenCalledWith('https://api.example.com');
@@ -87,5 +87,32 @@ describe('Email account forms', () => {
     fireEvent.click(screen.getByRole('button', {name: 'Save new password'}));
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(signedIn));
     expect(updatePassword).toHaveBeenCalledWith('updated-password');
+  });
+});
+
+describe('Google account form', () => {
+  it('starts Google sign-in independently of the email form and updates the signed-in account', async () => {
+    const signInWithGoogle = vi.fn().mockResolvedValue(signedIn), onChanged = vi.fn();
+    const signIn = vi.fn();
+    window.desktop = {auth: {signInWithGoogle, signIn}} as unknown as DesktopApi;
+    render(<AccountPanel state={{...anonymous, googleEnabled: true}} onChanged={onChanged}/>);
+    fireEvent.click(screen.getByRole('button', {name: 'Continue with Google'}));
+    expect(signInWithGoogle).toHaveBeenCalledOnce();
+    expect(signIn).not.toHaveBeenCalled();
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(signedIn));
+  });
+
+  it('lets the user cancel a browser attempt and retry with email', async () => {
+    let rejectAttempt!: (error: Error) => void;
+    const signInWithGoogle = vi.fn().mockImplementation(() => new Promise((_, reject) => {rejectAttempt = reject;}));
+    const cancel = vi.fn(() => {rejectAttempt(new Error('Sign-in cancelled')); return Promise.resolve();});
+    window.desktop = {auth: {signInWithGoogle, cancel}} as unknown as DesktopApi;
+    render(<AccountPanel state={{...anonymous, googleEnabled: true}} onChanged={vi.fn()}/>);
+    fireEvent.click(screen.getByRole('button', {name: 'Continue with Google'}));
+    expect(screen.getByRole('status')).toHaveTextContent('Complete sign-in in your browser');
+    expect(screen.getByLabelText('Password')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', {name: 'Cancel Google sign-in'}));
+    await waitFor(() => expect(screen.getByRole('button', {name: 'Sign in'})).toBeEnabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

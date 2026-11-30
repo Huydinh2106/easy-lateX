@@ -1,5 +1,5 @@
 import type { IpcMainInvokeEvent, WebContents } from "electron";
-import type { AppSettingKey, AppSettings, CompileOptions, MoveFileInput, SyncTeXForwardInput, SyncTeXInverseInput, UserSettingKey, WriteFileInput } from "@easy-latex/shared-types";
+import type { AppSettingKey, AppSettings, CompileOptions, MoveFileInput, SaveProjectCoverInput, SyncTeXForwardInput, SyncTeXInverseInput, UserSettingKey, WriteFileInput } from "@easy-latex/shared-types";
 
 export function assertTrustedSender(event: IpcMainInvokeEvent, trusted: WebContents | null): void {
   if (!trusted || event.sender.id !== trusted.id || event.senderFrame !== trusted.mainFrame) {
@@ -50,6 +50,30 @@ export function parseDroppedFileInput(value: unknown): { sourcePaths: string[]; 
     ? ""
     : assertString(input.destinationDirectory, "Destination folder");
   return { sourcePaths, destinationDirectory };
+}
+
+export function parseSaveCoverInput(value: unknown): SaveProjectCoverInput {
+  if (!value || typeof value !== "object") throw new Error("Invalid cover image request");
+  const input = value as Record<string, unknown>;
+  let bytes: Uint8Array;
+  if (input.imageBytes instanceof Uint8Array) {
+    bytes = input.imageBytes;
+  } else if (ArrayBuffer.isView(input.imageBytes)) {
+    bytes = new Uint8Array(input.imageBytes.buffer, input.imageBytes.byteOffset, input.imageBytes.byteLength);
+  } else {
+    throw new Error("Cover image must be binary bytes");
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > 2 * 1024 * 1024) {
+    throw new Error("Cover image size is out of bounds");
+  }
+  if (input.compiledAt !== undefined && (typeof input.compiledAt !== "number" || !Number.isFinite(input.compiledAt) || input.compiledAt < 0)) {
+    throw new Error("Cover compile timestamp is invalid");
+  }
+  return {
+    ...(input.workspacePath !== undefined ? { workspacePath: assertString(input.workspacePath, "Workspace path") } : {}),
+    imageBytes: bytes,
+    ...(typeof input.compiledAt === "number" ? { compiledAt: input.compiledAt } : {})
+  };
 }
 
 export function parseCompileOptions(value: unknown): CompileOptions {

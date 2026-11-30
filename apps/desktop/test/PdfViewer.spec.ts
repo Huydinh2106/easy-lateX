@@ -4,6 +4,7 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { PreviewCompileControls } from "../src/renderer/features/compile/PreviewCompileControls";
 import { PdfViewer } from "../src/renderer/features/pdf/PdfViewer";
 
 const pdf = vi.hoisted(() => ({ getDocument: vi.fn() }));
@@ -17,6 +18,12 @@ let renders: { number: number; cancel: ReturnType<typeof vi.fn>; scale: number }
 let getPage: ReturnType<typeof vi.fn>;
 let holdRenders: boolean;
 let finishRenders: (() => void)[];
+
+async function findObservedPage(number: number) {
+  const page = await screen.findByRole("img", { name: `Page ${number}` });
+  await waitFor(() => expect(intersections.some(({ element }) => element === page)).toBe(true));
+  return page;
+}
 
 function intersect(number: number, visible = true) {
   const observer = intersections.find(({ element }) => (element as HTMLElement).dataset.pageNumber === String(number));
@@ -87,9 +94,33 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("continuous PDF preview", () => {
+  it("puts Compile and Cancel at the start of the preview toolbar", () => {
+    const build = vi.fn();
+    const cancel = vi.fn();
+    const preview = (phase: "idle" | "running") => React.createElement(PdfViewer, {
+      stale: false,
+      onClose: vi.fn(),
+      toolbarAction: React.createElement(PreviewCompileControls, {
+        event: { phase, message: phase === "idle" ? "Ready to compile" : "Compiling…" },
+        hasRoot: true, onCompile: build, onCancel: cancel
+      })
+    });
+    const view = render(preview("idle"));
+    const compileButton = screen.getByRole("button", { name: "Compile" });
+    expect(compileButton.closest("header")?.querySelector("button")).toBe(compileButton);
+    expect(screen.queryByText("PDF", { exact: true })).toBeNull();
+    fireEvent.click(compileButton);
+    expect(build).toHaveBeenCalledOnce();
+    view.rerender(preview("running"));
+    const cancelButton = screen.getByRole("button", { name: "Cancel" });
+    expect(cancelButton.closest("header")?.querySelector("button")).toBe(cancelButton);
+    fireEvent.click(cancelButton);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("lists every page but renders only nearby pages and releases offscreen canvases", async () => {
     const view = render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, onClose: vi.fn() }));
-    await screen.findByRole("img", { name: "Page 3" });
+    await findObservedPage(3);
     expect(screen.getAllByRole("img")).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "Next page" })).toBeNull();
     expect(renders).toHaveLength(0);
@@ -107,7 +138,7 @@ describe("continuous PDF preview", () => {
 
   it("fits to resized width, preserves explicit zoom, and cancels superseded renders", async () => {
     render(React.createElement(PdfViewer, { url: "artifact:first", stale: true, onClose: vi.fn() }));
-    await screen.findByRole("img", { name: "Page 1" });
+    await findObservedPage(1);
     await flushUI(() => intersect(1));
     await flushUI(() => resize([{ contentRect: { width: 632 } } as ResizeObserverEntry], {} as ResizeObserver));
     expect(renders.at(-1)?.scale).toBe(1);
@@ -131,7 +162,7 @@ describe("continuous PDF preview", () => {
   it("batches pinch deltas per frame and keeps the canvas until the gesture settles", async () => {
     const flushFrame = mockAnimationFrames();
     const view = render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, onClose: vi.fn() }));
-    const page = await screen.findByRole("img", { name: "Page 1" });
+    const page = await findObservedPage(1);
     const viewport = screen.getByRole("region", { name: /PDF pages/ });
     await flushUI(() => { intersect(1); resize([{ contentRect: { width: 632 } } as ResizeObserverEntry], {} as ResizeObserver); });
     const canvas = view.container.querySelector("canvas");
@@ -201,7 +232,7 @@ describe("continuous PDF preview", () => {
 
   it("keeps the last complete canvas visible while rendering and ignores canceled render completions", async () => {
     const view = render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, onClose: vi.fn() }));
-    await screen.findByRole("img", { name: "Page 1" });
+    await findObservedPage(1);
     await flushUI(() => intersect(1));
     const canvas = view.container.querySelector("canvas");
     expect(canvas).not.toBeNull();
@@ -319,6 +350,64 @@ describe("continuous PDF preview", () => {
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Go to page" }).value).toBe("2");
   });
 
+  it.each([
+    { numPages: 4, expectedPage: 3, hidden: false },
+    { numPages: 2, expectedPage: 2, hidden: false },
+    { numPages: 4, expectedPage: 3, hidden: true }
+  ])("restores the reading position after recompiling to $numPages pages (hidden: $hidden)", async ({ numPages, expectedPage, hidden }) => {
+    let finish!: (document: PDFDocumentProxy) => void;
+    const firstDestroy = vi.fn().mockResolvedValue(undefined);
+    pdf.getDocument
+      .mockReturnValueOnce({ promise: Promise.resolve({ numPages: 3, getPage }), destroy: firstDestroy })
+      .mockReturnValueOnce({ promise: new Promise<PDFDocumentProxy>((resolve) => { finish = resolve; }), destroy });
+    const props = { stale: false, onClose: vi.fn(), jumpTarget: { page: 1, x: 150, y: 250, nonce: 1 } };
+    const view = render(React.createElement(PdfViewer, { ...props, url: "artifact:first" }));
+    const oldPage = await screen.findByRole("img", { name: "Page 3" });
+    await waitFor(() => expect(view.container.querySelector(".pdf-synctex-highlight")).not.toBeNull());
+    const viewport = screen.getByRole("region", { name: /PDF pages/ });
+    let visible = true;
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({ top: 0, height: 500 } as DOMRect);
+    const getBounds = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.dataset.pageNumber) return getBounds.call(this);
+      if (!visible) return { top: 0, bottom: 0, height: 0 } as DOMRect;
+      const [width = 600, height = 800] = this.style.aspectRatio.split("/").map(Number);
+      const scaledHeight = Number.parseFloat(this.style.width) * height / width;
+      const top = 16 + (Number(this.dataset.pageNumber) - 1) * (scaledHeight + 16) - viewport.scrollTop;
+      return { top, bottom: top + scaledHeight, height: scaledHeight } as DOMRect;
+    });
+    await flushUI(() => resize([{ contentRect: { width: 632 } } as ResizeObserverEntry], {} as ResizeObserver));
+    fireEvent.pointerDown(viewport);
+    viewport.scrollTop = 16 + 816 + 100;
+    fireEvent.scroll(viewport);
+
+    view.rerender(React.createElement(PdfViewer, { ...props, url: "artifact:second" }));
+    expect(screen.getByRole("img", { name: "Page 3" })).toBe(oldPage);
+    expect(viewport.scrollTop).toBe(932);
+    expect(firstDestroy).not.toHaveBeenCalled();
+    viewport.scrollTop = 16 + 2 * 816 + 200;
+    fireEvent.scroll(viewport);
+
+    const nextPage = { getViewport: () => ({ width: 500, height: 1000 }) };
+    visible = !hidden;
+    await flushUI(() => finish({ numPages, getPage: () => Promise.resolve(nextPage) } as unknown as PDFDocumentProxy));
+    expect(screen.getAllByRole("img")).toHaveLength(numPages);
+    expect(screen.getByRole("img", { name: `Page ${expectedPage}` })).not.toBe(oldPage);
+    if (hidden) {
+      viewport.scrollTop = 0;
+      visible = true;
+      await flushUI(() => resize([{ contentRect: { width: 632 } } as ResizeObserverEntry], {} as ResizeObserver));
+    }
+    // The new page is 1200px tall at fit-to-width. Keep one quarter of it above the viewport.
+    expect(viewport.scrollTop).toBeCloseTo(16 + (expectedPage - 1) * 1216 + 300);
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Go to page" }).value).toBe(String(expectedPage));
+    expect(view.container.querySelector(".pdf-synctex-highlight")).toBeNull();
+    expect(firstDestroy).toHaveBeenCalledOnce();
+    view.rerender(React.createElement(PdfViewer, { stale: false, onClose: props.onClose }));
+    expect(viewport.scrollTop).toBe(0);
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+
   it("ignores a late document load after a newer artifact replaces it", async () => {
     let finish!: (document: PDFDocumentProxy) => void;
     const firstDestroy = vi.fn().mockResolvedValue(undefined);
@@ -412,7 +501,7 @@ describe("continuous PDF preview", () => {
       stale: false,
       onClose: vi.fn()
     }));
-    await screen.findByRole("img", { name: "Page 1" });
+    await findObservedPage(1);
     await flushUI(() => intersect(1));
     await act(async () => {
       await Promise.resolve();
@@ -436,5 +525,57 @@ describe("continuous PDF preview", () => {
     fireEvent.mouseLeave(page1);
     expect(view.container.querySelector(".pdf-hover-highlight")).toBeNull();
     expect(page1.classList.contains("is-hovering-jumpable")).toBe(false);
+  });
+
+  it("keeps the jumped PDF target centered when ResizeObserver fires immediately after opening", async () => {
+    const onClose = vi.fn();
+    const view = render(React.createElement(PdfViewer, { url: "artifact:first", stale: false, onClose }));
+    const viewport = screen.getByRole("region", { name: /PDF pages/ });
+    const pages = await screen.findAllByRole<HTMLElement>("img");
+    Object.defineProperties(viewport, { clientHeight: { value: 500 }, clientWidth: { value: 600 } });
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({ top: 0, left: 0, width: 600, height: 500 } as DOMRect);
+    pages.forEach((frame, index) => {
+      vi.spyOn(frame, "getBoundingClientRect").mockImplementation(() => {
+        const width = Number.parseFloat(frame.style.width);
+        const height = width * 800 / 600;
+        const top = 16 + index * (height + 16) - viewport.scrollTop;
+        const left = Math.max(16, (600 - width) / 2) - viewport.scrollLeft;
+        return { top, left, width, height, bottom: top + height } as DOMRect;
+      });
+    });
+
+    // Jump to Page 3 while viewport width is still initial 480, then ResizeObserver fires with 632 (scale = 1)
+    view.rerender(React.createElement(PdfViewer, {
+      url: "artifact:first", stale: false, onClose,
+      jumpTarget: { page: 3, x: 120, y: 300, nonce: 1 }
+    }));
+    // Simulate smooth scroll still near top when ResizeObserver fires (e.g. panel unhidden or scrollbar appeared)
+    viewport.scrollTop = 0;
+    await flushUI(() => resize([{ contentRect: { width: 632 } } as ResizeObserverEntry], {} as ResizeObserver));
+
+    // Must re-center on Page 3 y=300 at scale=1 (16 + 2 * 816 + 300 - 250 = 1698), NOT snap back to Page 1!
+    expect(viewport.scrollTop).toBeCloseTo(16 + 2 * 816 + 300 - 250);
+  });
+
+  it("remounts highlight nodes on consecutive jumps to the same page so the pulse replays", async () => {
+    const onClose = vi.fn();
+    const view = render(React.createElement(PdfViewer, {
+      url: "artifact:first", stale: false, onClose,
+      jumpTarget: { page: 1, x: 120, y: 200, nonce: 1 }
+    }));
+    await screen.findByRole("img", { name: "Page 1" });
+    const firstDot = await waitFor(() => {
+      const el = view.container.querySelector(".pdf-synctex-highlight");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    view.rerender(React.createElement(PdfViewer, {
+      url: "artifact:first", stale: false, onClose,
+      jumpTarget: { page: 1, x: 200, y: 350, nonce: 2 }
+    }));
+    const secondDot = view.container.querySelector(".pdf-synctex-highlight");
+    expect(secondDot).not.toBeNull();
+    expect(secondDot).not.toBe(firstDot);
   });
 });

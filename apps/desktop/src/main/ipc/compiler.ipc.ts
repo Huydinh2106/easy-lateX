@@ -8,6 +8,10 @@ export function registerCompilerIpc(compiler: CompileManager, getWindow: () => B
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return compiler.build(parseCompileOptions(value));
   });
+  ipcMain.handle(channels.compilerCached, async (event) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return compiler.loadCached();
+  });
   ipcMain.handle(channels.compilerCancel, async (event) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return compiler.cancel();

@@ -1,6 +1,6 @@
-import type { CompileEvent, CompileOptions, CompileResult } from "./CompileResult";
+import type { CachedCompileResult, CompileEvent, CompileOptions, CompileResult } from "./CompileResult";
 import type { FileChangeEvent, FileContent, FileEntry, FileMutationResult, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
-import type { LatexEngine, OpenProjectResult, Project, RecentProject } from "./Project";
+import type { CachedPdfCoverSource, LatexEngine, OpenProjectResult, Project, RecentProject, SaveProjectCoverInput } from "./Project";
 import type { AppSettingKey, AppSettings, UserSettingKey } from "./Settings";
 
 export interface SyncTeXForwardInput {
@@ -42,13 +42,13 @@ export interface DesktopApi {
     state(): Promise<import("./Collaboration").AccountState>;
     configure(url: string): Promise<import("./Collaboration").AccountState>;
     signIn(input: import("./Collaboration").Credentials): Promise<import("./Collaboration").AccountState>;
+    signInWithGoogle(): Promise<import("./Collaboration").AccountState>;
     signUp(input: import("./Collaboration").Credentials & { displayName: string }): Promise<import("./Collaboration").AccountState>;
     resetPassword(email: string): Promise<import("./Collaboration").AccountState>;
     updatePassword(password: string): Promise<import("./Collaboration").AccountState>;
     cancel(): Promise<void>;
     signOut(): Promise<void>;
   };
-  collaboration: import("./Collaboration").CollaborationApi;
   project: {
     open(): Promise<OpenProjectResult | null>;
     create(name: string): Promise<OpenProjectResult>;
@@ -58,6 +58,8 @@ export interface DesktopApi {
     forgetRecent(workspacePath: string): Promise<RecentProject[]>;
     current(): Promise<OpenProjectResult | null>;
     setRoot(rootDocument: string): Promise<Project>;
+    saveCover(input: SaveProjectCoverInput): Promise<string | null>;
+    cachedPdfForCover(workspacePath: string): Promise<CachedPdfCoverSource | null>;
   };
   file: {
     list(): Promise<FileEntry[]>;
@@ -75,6 +77,7 @@ export interface DesktopApi {
   };
   compiler: {
     build(options?: CompileOptions): Promise<CompileResult>;
+    cached(): Promise<CachedCompileResult | null>;
     cancel(): Promise<boolean>;
     onEvent(callback: (event: CompileEvent) => void): () => void;
   };
@@ -92,6 +95,7 @@ export interface DesktopApi {
   git: {
     status(): Promise<GitStatus>;
   };
+  ai: import("./AiAgent").AiDesktopApi;
   settings: {
     all(): Promise<AppSettings>;
     get<K extends AppSettingKey>(key: K): Promise<AppSettings[K]>;

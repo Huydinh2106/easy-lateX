@@ -1,18 +1,18 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlignCenter, ArrowUpRight, Bold, Braces, ChevronDown, ChevronRight, Ellipsis, FileCode2, FileText, FolderOpen, GripVertical, Image, Images, Italic, List, ListOrdered, LockKeyhole, Plus, Redo2, Sigma, Table2, TableOfContents, Trash2, Undo2, Underline, Settings2, Waypoints, type LucideIcon } from 'lucide-react';
-import { canMoveVisualBlock, moveVisualBlock, planVisualMove, visualSections, visualHeadingNumbers, parseVisualDocument, parseDocumentDetails, parseVisualMedia, replaceVisualRange, setVisualStyle, setVisualList, insertVisualParagraph, splitVisualBlock, mergeVisualBlocks, type VisualBlock, type VisualDrop, type VisualMove } from '@easy-latex/latex';
+import { AlignCenter, ArrowUpRight, Bold, Braces, ChevronDown, ChevronRight, FileCode2, FileText, FolderOpen, GripVertical, Image, Images, Italic, List, ListOrdered, LockKeyhole, Plus, Redo2, Sigma, Table2, TableOfContents, Trash2, Undo2, Underline, Waypoints, type LucideIcon } from 'lucide-react';
+import { canMoveVisualBlock, escapeListItemContent, moveVisualBlock, planVisualMove, visualSections, visualHeadingNumbers, parseVisualDocument, parseDocumentDetails, parseInline, parseVisualMedia, replaceVisualRange, setVisualStyle, setVisualList, insertVisualParagraph, splitVisualBlock, mergeVisualBlocks, type InlineNode, type VisualBlock, type VisualDrop, type VisualMove } from '@easy-latex/latex';
 import type { LatexEditorHandle } from '../LatexEditor';
 import { DocumentDetails, documentTitle } from './DocumentDetails';
 import { FormulaDialog } from './FormulaDialog';
 import { visualBlockDeletionRange } from './blockDeletion';
 import { editableFormula, renderMath } from './mathPreview';
-import { inlineSourceOffset, inlineTokenOffset, insertPlainText, insertLineBreak, renderInline, serializeInline, showInlineGraphics } from './inlineDom';
+import { focusInlineFontText, inlineFontTextEditor, inlineFontTextSelector, inlineSourceOffset, inlineTokenOffset, insertPlainText, insertLineBreak, renderInline, serializeInline, showInlineGraphics } from './inlineDom';
 import { VisualDocumentCanvas } from './VisualDocumentCanvas';
 import { tableCellAt, tableCellEditor, tableCellPosition, VisualTable } from './VisualTable';
 import { parseVisualTable, type TableCell } from './tableLayout';
 import type { ArticleLayout } from './articleLayout';
-import { resolveVisualInclude, visualLineOffset } from './projectDocument';
+import { resolveVisualInclude, visualLineColumn, visualLineOffset } from './projectDocument';
 import { VisualMediaPreview } from './VisualMediaPreview';
 import { VisualCodeAction, VisualFallback } from './VisualFallback';
 import type { VisualMediaContext } from './visualMedia';
@@ -27,6 +27,9 @@ interface Props {
   value: string;
   path: string;
   sourcePath?: string | undefined;
+  sourceValue?: string | undefined;
+  projectSource?: ((source: string) => string | null) | undefined;
+  extractSource?: ((projected: string) => string | null) | undefined;
   readOnly?: boolean | undefined;
   onChange(value: string): void | false;
   onSave(): void;
@@ -34,28 +37,34 @@ interface Props {
   projectFiles?: readonly string[];
   onOpenProjectFile?(path: string): void;
   onCursorLineChange?: ((line: number) => void) | undefined;
-  onSyncToPdf?: ((line?: number) => void) | undefined;
+  onSyncToPdf?: ((line?: number, column?: number) => void) | undefined;
   layout?: ArticleLayout | null;
   toolbarHost?: HTMLElement | null;
   canEditRange?: ((from: number, to: number) => boolean) | undefined;
+  defaultInsertOffset?: number | null | undefined;
   onSourcePosition?: ((offset: number, activate: boolean) => void) | undefined;
   media?: VisualMediaContext | undefined;
   mediaEnabled?: boolean;
   mediaSourceAt?: ((offset: number) => string) | undefined;
 }
-interface EditableProps extends MediaProps {
-  source: string;
-  index: number;
-  block: VisualBlock;
-  headingNumber?: string | undefined;
-  readOnly: boolean;
+interface EditableHandlers {
   register(index: number, host: HTMLDivElement | null): void;
   onEdit(index: number, content: string, editGroup?: number | string): void;
   onFocus(index: number): void;
   onEnter(index: number, before: string, after: string): void;
   onBoundary(index: number, backward: boolean): void;
   onOpenFormula(index: number, token: HTMLElement): void;
-  onAltClick?: ((index: number, event: React.MouseEvent) => void) | undefined;
+  onAltClick(index: number, event: React.MouseEvent): void;
+}
+interface EditableProps extends MediaProps {
+  source: string;
+  index: number;
+  kind: VisualBlock['kind'];
+  command?: string | undefined;
+  headingNumber?: string | undefined;
+  readOnly: boolean;
+  hidden: boolean;
+  handlers: EditableHandlers;
 }
 
 function setCaretAtOffset(host: HTMLElement, targetOffset: number) {
@@ -94,56 +103,169 @@ function setCaretAtOffset(host: HTMLElement, targetOffset: number) {
   selection.addRange(range);
 }
 
-function EditableBlock({source, index, block, headingNumber, readOnly, register, onEdit, onFocus, onEnter, onBoundary, onOpenFormula, onAltClick, media, mediaEnabled, mediaSourcePath}: EditableProps) {
-  const host = useRef<HTMLDivElement>(null);
-  const composing = useRef(false);
-  useEffect(() => {
-    if (!host.current || composing.current) return;
-    if (serializeInline(host.current) !== source) renderInline(host.current, source);
-    for (const token of host.current.querySelectorAll<HTMLElement>('.visual-inline-math')) {
-      if (!readOnly && editableFormula(token.dataset.latex ?? '')) {
-        token.tabIndex = 0;
-        token.setAttribute('role', 'button');
-        token.setAttribute('aria-label', 'Edit inline formula');
-        token.title = 'Edit formula';
-      } else {
-        token.removeAttribute('tabindex');
-        token.removeAttribute('role');
-        token.removeAttribute('aria-label');
-        token.title = 'Equation';
+function syncInlineControls(host: HTMLElement, readOnly: boolean) {
+  const access = readOnly ? 'false' : 'plaintext-only';
+  for (const field of host.querySelectorAll<HTMLElement>(inlineFontTextSelector)) {
+    if (field.getAttribute('contenteditable') !== access) field.setAttribute('contenteditable', access);
+    if (readOnly) field.removeAttribute('tabindex');
+    else field.tabIndex = 0;
+  }
+  for (const token of host.querySelectorAll<HTMLElement>('.visual-inline-math')) {
+    if (!readOnly && !token.closest('[data-visual-font]') && editableFormula(token.dataset.latex ?? '')) {
+      token.tabIndex = 0;
+      token.setAttribute('role', 'button');
+      token.setAttribute('aria-label', 'Edit inline formula');
+      token.title = 'Edit formula';
+    } else {
+      token.removeAttribute('tabindex');
+      token.removeAttribute('role');
+      token.removeAttribute('aria-label');
+      token.title = 'Equation';
+    }
+  }
+}
+
+function renderEditableInline(host: HTMLElement, source: string, readOnly: boolean) {
+  const focused = inlineFontTextEditor(document.activeElement);
+  const fieldIndex = !readOnly && focused && host.contains(focused)
+    ? [...host.querySelectorAll(inlineFontTextSelector)].indexOf(focused) : -1;
+  const selection = fieldIndex >= 0 ? window.getSelection() : null;
+  let caretOffset = 0;
+  if (focused && selection?.focusNode && focused.contains(selection.focusNode)) {
+    const prefix = document.createRange();
+    prefix.selectNodeContents(focused);
+    prefix.setEnd(selection.focusNode, selection.focusOffset);
+    caretOffset = prefix.toString().length;
+  }
+  renderInline(host, source, {fontText: true});
+  syncInlineControls(host, readOnly);
+  if (fieldIndex < 0) return;
+  const field = host.querySelectorAll<HTMLElement>(inlineFontTextSelector)[fieldIndex];
+  if (field) {
+    field.focus({preventScroll: true});
+    setCaretAtOffset(field, caretOffset);
+  }
+}
+
+function touchesFontGroup(host: HTMLElement, range: Range): boolean {
+  return [...host.querySelectorAll('[data-visual-font]')].some(group => range.intersectsNode(group));
+}
+
+function compositionHost(target: EventTarget | null): EventTarget | null {
+  if (!target) return null;
+  const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return element?.closest('.visual-editable, .visual-table-cell-editor, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], input, textarea, math-field') ?? target;
+}
+
+function blockContentEnd(source: string, block: VisualBlock): number {
+  if (block.kind !== 'paragraph' && block.kind !== 'item') return block.contentTo;
+  let end = block.contentTo;
+  while (end < source.length && (source[end] === ' ' || source[end] === '\t')) end++;
+  return end === source.length || source[end] === '\r' || source[end] === '\n' ? end : block.contentTo;
+}
+
+function headingFontWeight(source: string): 'bold' | 'normal' | undefined {
+  if (!/\\(?:textbf|textmd|textnormal)\{/.test(source)) return;
+  const weights = new Set<'bold' | 'normal' | undefined>();
+  const collect = (nodes: InlineNode[], weight?: 'bold' | 'normal') => {
+    for (const node of nodes) {
+      if (node.children) {
+        if (node.kind === 'bold') collect(node.children, 'bold');
+        else if (node.command === 'textmd' || node.command === 'textnormal') collect(node.children, 'normal');
+        else collect(node.children, weight);
+      } else if (node.text?.trim() && (node.kind !== 'opaque' || !['Comment', 'Label', 'Line break'].includes(node.text))) {
+        weights.add(weight);
       }
     }
-    if (media && mediaEnabled) return showInlineGraphics(host.current, media, mediaSourcePath);
-  }, [source, readOnly, media, mediaEnabled, mediaSourcePath]);
-  const commit = (discrete = false) => {if (host.current && !composing.current && !readOnly) onEdit(index, serializeInline(host.current), discrete ? -1 : index);};
-  const headingLevel = block.command?.replace(/\*$/, '');
-  return <div ref={element => {host.current = element; register(index, element);}}
-    className={`visual-editable${block.kind === 'heading' ? ` visual-heading visual-${headingLevel}` : ''}`}
+  };
+  collect(parseInline(source));
+  return weights.size === 1 ? weights.values().next().value : undefined;
+}
+
+function isEmptyBoundary(boundary: Range): boolean {
+  if (boundary.toString()) return false;
+  const fragment = boundary.cloneContents();
+  return !fragment.querySelector('img, br, [data-latex]:not([hidden])');
+}
+
+const EditableBlock = memo(function EditableBlock({source, index, kind, command, headingNumber, readOnly, hidden, handlers, media, mediaEnabled, mediaSourcePath}: EditableProps) {
+  const host = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
+  const composingSource = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!host.current || composing.current || hidden) return;
+    const current = serializeInline(host.current);
+    const effective = kind === 'item' ? escapeListItemContent(current) : current;
+    const focused = document.activeElement === host.current || host.current.contains(document.activeElement);
+    const matchesTrailing = focused && (kind === 'paragraph' || kind === 'item')
+      && effective.startsWith(source) && /^[ \t]*$/.test(effective.slice(source.length));
+    if (effective !== source && !matchesTrailing) renderEditableInline(host.current, source, readOnly);
+    else syncInlineControls(host.current, readOnly);
+  }, [source, readOnly, kind, hidden]);
+  useEffect(() => {
+    if (!host.current || composing.current || hidden || !media || !mediaEnabled) return;
+    return showInlineGraphics(host.current, media, mediaSourcePath);
+  }, [source, readOnly, hidden, media, mediaEnabled, mediaSourcePath]);
+  const commit = (discrete = false) => {if (host.current && !composing.current && !readOnly) handlers.onEdit(index, serializeInline(host.current), discrete ? -1 : index);};
+  const headingLevel = command?.replace(/\*$/, '');
+  return <div ref={element => {host.current = element; handlers.register(index, element);}}
+    className={`visual-editable${kind === 'heading' ? ` visual-heading visual-${headingLevel}` : ''}`}
     contentEditable={!readOnly} suppressContentEditableWarning role="textbox" aria-multiline="true"
-    aria-label={block.kind === 'heading' ? `Heading ${index + 1}` : block.kind === 'item' ? `List item ${index + 1}` : `Paragraph ${index + 1}`}
+    aria-label={kind === 'heading' ? `Heading ${index + 1}` : kind === 'item' ? `List item ${index + 1}` : `Paragraph ${index + 1}`}
     aria-description={headingNumber ? `Heading number ${headingNumber}` : undefined}
-    aria-readonly={readOnly} data-placeholder={block.kind === 'heading' ? 'Heading' : 'Write something…'}
-    onFocus={() => onFocus(index)} onInput={() => commit()}
+    aria-readonly={readOnly} data-placeholder={kind === 'heading' ? 'Heading' : 'Write something…'}
+    onFocus={() => handlers.onFocus(index)} onInput={() => commit()}
     onClick={event => {
-      if (event.altKey && onAltClick) {
+      if (event.altKey) {
         event.preventDefault();
         event.stopPropagation();
-        onAltClick(index, event);
+        handlers.onAltClick(index, event);
         return;
       }
       const token = (event.target as Element).closest<HTMLElement>('.visual-inline-math[role="button"]');
-      if (!readOnly && token) onOpenFormula(index, token);
+      if (!readOnly && token) handlers.onOpenFormula(index, token);
     }}
-    onCompositionStart={() => {composing.current = true;}}
-    onCompositionEnd={() => {composing.current = false; commit();}}
-    onPaste={event => {event.preventDefault(); if (readOnly) return; insertPlainText(event.clipboardData.getData('text/plain')); commit(true);}}
+    onCompositionStart={() => {composing.current = true; composingSource.current = source;}}
+    onCompositionEnd={() => {
+      composing.current = false;
+      if (host.current && composingSource.current !== source) renderEditableInline(host.current, source, readOnly);
+      else commit();
+      composingSource.current = null;
+    }}
+    onPaste={event => {
+      event.preventDefault();
+      if (readOnly || !host.current) return;
+      const selection = window.getSelection();
+      if (!selection?.rangeCount) return;
+      const range = selection.getRangeAt(0);
+      if (!host.current.contains(range.commonAncestorContainer)) return;
+      const field = inlineFontTextEditor(event.target as Node);
+      if (field && !field.contains(range.commonAncestorContainer)) return;
+      const raw = event.clipboardData.getData('text/plain');
+      const text = field || kind === 'heading' ? raw.replace(/[\r\n\t]+/g, ' ') : raw.replace(/\r\n?/g, '\n');
+      insertPlainText(text);
+      commit(true);
+    }}
     onDrop={event => event.preventDefault()}
     onKeyDown={event => {
       if (readOnly || event.nativeEvent.isComposing) return;
+      const field = inlineFontTextEditor(event.target as Node);
+      if (field) {
+        if (event.key === 'Enter') event.preventDefault();
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'a') {
+          event.preventDefault();
+          const selection = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(field);
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }
+        return;
+      }
       const token = (event.target as Element).closest<HTMLElement>('.visual-inline-math[role="button"]');
       if (token && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
-        onOpenFormula(index, token);
+        handlers.onOpenFormula(index, token);
         return;
       }
       if (event.key === 'Backspace' || event.key === 'Delete') {
@@ -153,7 +275,7 @@ function EditableBlock({source, index, block, headingNumber, readOnly, register,
           const boundary = document.createRange(); boundary.selectNodeContents(host.current);
           if (event.key === 'Backspace') boundary.setEnd(range.startContainer, range.startOffset);
           else boundary.setStart(range.endContainer, range.endOffset);
-          if (!boundary.toString()) {event.preventDefault(); onBoundary(index, event.key === 'Backspace');}
+          if (isEmptyBoundary(boundary)) {event.preventDefault(); handlers.onBoundary(index, event.key === 'Backspace');}
         }
         return;
       }
@@ -169,9 +291,9 @@ function EditableBlock({source, index, block, headingNumber, readOnly, register,
       const after = document.createRange(); after.selectNodeContents(host.current); after.setStart(caret.startContainer, caret.startOffset);
       const left = document.createElement('div'); left.append(before.cloneContents());
       const right = document.createElement('div'); right.append(after.cloneContents());
-      onEnter(index, serializeInline(left), serializeInline(right));
+      handlers.onEnter(index, serializeInline(left), serializeInline(right));
     }}/>;
-}
+});
 
 const styles = [
   ['paragraph', 'Text'], ['section', 'Heading 1'], ['subsection', 'Heading 2'], ['subsubsection', 'Heading 3']
@@ -181,7 +303,12 @@ type FormulaTarget = {snapshot: string; path: string} & (
   {inlineAt: number | null; displayAt: number | null; afterSelection: boolean; returnTo: Range | null}
   | {from: number; to: number; formula: NonNullable<ReturnType<typeof editableFormula>>});
 
+interface VisualJumpOptions {
+  preserveScroll?: boolean;
+}
+
 export interface VisualEditorHandle extends LatexEditorHandle {
+  jumpTo(line: number, column?: number, options?: VisualJumpOptions): void;
   visibleSelectionOffset(): number | null;
   visibleBlockOffset(): number | null;
 }
@@ -191,8 +318,10 @@ interface BlockMenu {
   x: number;
   y: number;
   snapshot: string;
-  range: {from: number; to: number};
-  action: string;
+  sourcePath: string;
+  deletion: {range: {from: number; to: number}; label: string} | null;
+  pdfOffset: number | null;
+  pdfExactColumn: boolean;
   returnFocus: HTMLElement | null;
 }
 
@@ -202,34 +331,106 @@ const blockDeleteActions: Record<string, string> = {
   Equation: 'Delete formula', Equations: 'Delete formulas', 'Included file': 'Remove file link'
 };
 
+const containerOpenPattern = /^\\begin\{(abstract|quote|quotation|center)\}/;
+let cachedDocument: {source: string; emptyAt: number | null; result: ReturnType<typeof parseVisualDocument>} | null = null;
+
 function documentWithPendingParagraph(source: string, emptyAt: number | null) {
+  if (cachedDocument && cachedDocument.source === source && cachedDocument.emptyAt === emptyAt) {
+    return cachedDocument.result;
+  }
   const document = parseVisualDocument(source);
   if (emptyAt !== null && emptyAt <= document.bodyTo) {
-    const empty: VisualBlock = {kind: 'paragraph', from: emptyAt, to: emptyAt, contentFrom: emptyAt, contentTo: emptyAt};
-    const index = document.blocks.findIndex(block => block.from >= emptyAt);
-    document.blocks.splice(index < 0 ? document.blocks.length : index, 0, empty);
+    const wrapperIndex = document.blocks.findIndex(block =>
+      block.kind === 'protected' && block.from < emptyAt && emptyAt < block.to
+      && containerOpenPattern.test(source.slice(block.from, block.to))
+    );
+    if (wrapperIndex >= 0) {
+      const wrapper = document.blocks[wrapperIndex]!;
+      const container = containerOpenPattern.exec(source.slice(wrapper.from, wrapper.to))![1]!;
+      const empty: VisualBlock = {kind: 'paragraph', from: emptyAt, to: emptyAt, contentFrom: emptyAt, contentTo: emptyAt, container};
+      document.blocks.splice(wrapperIndex, 1, empty);
+    } else {
+      const empty: VisualBlock = {kind: 'paragraph', from: emptyAt, to: emptyAt, contentFrom: emptyAt, contentTo: emptyAt};
+      const index = document.blocks.findIndex(block => block.from >= emptyAt);
+      document.blocks.splice(index < 0 ? document.blocks.length : index, 0, empty);
+    }
   }
+  cachedDocument = {source, emptyAt, result: document};
   return document;
 }
 
-function sectionHeadingKeys(source: string, blocks: VisualBlock[], sections: ReturnType<typeof visualSections>) {
-  const seen = new Map<string, number>();
+function isHiddenMetadata(block: VisualBlock) {
+  return block.label === 'Page break' || block.label === 'Comment' || block.label === 'Label' || block.label === 'Document settings'
+    || block.label === 'Layout spacing';
+}
+
+function firstContentOffset(source: string, block: VisualBlock): number {
+  let offset = block.contentFrom;
+  while (offset < block.contentTo && /\s/.test(source[offset]!)) offset++;
+  return offset < block.contentTo ? offset : block.contentFrom;
+}
+
+function protectedBlockPdfOffset(source: string, block: VisualBlock, target?: EventTarget | null): number {
+  const raw = source.slice(block.from, block.to);
+  const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  // TeX and amsmath emit display-math SyncTeX records on the closing line (\] or \end{...}),
+  // while opening/body lines only carry empty pre-display spacing boxes or no records at all.
+  const isDisplayMath = block.label === 'Equation' || block.label === 'Equations'
+    || /^\\begin\{(?:equation|align|gather|multline|flalign|alignat|eqnarray|displaymath)\*?\}/.test(raw);
+  if (isDisplayMath) {
+    const closeMatch = /(?:\\\]|\\end\{[^}]+\}|\$\$)\s*$/.exec(raw);
+    if (closeMatch) return raw.slice(0, closeMatch.index).includes('\n') ? block.from + closeMatch.index : block.from;
+    return block.contentFrom;
+  }
+  if (block.label === 'Figure' || block.label === 'Image') {
+    const captionMatch = /^[ \t]*\\caption(?:\[[^\]\r\n]*\])?[ \t]*\{/m.exec(raw);
+    if (element?.closest('figcaption') && captionMatch) return block.from + captionMatch.index;
+    const mediaMatch = /^[ \t]*\\(?:includegraphics\*?|rule)\b/m.exec(raw);
+    if (mediaMatch) return block.from + mediaMatch.index;
+    if (captionMatch) return block.from + captionMatch.index;
+  }
+  if (block.label === 'Table') {
+    const captionMatch = /^[ \t]*\\caption(?:\[[^\]\r\n]*\])?[ \t]*\{/m.exec(raw);
+    if (element?.closest('caption') && captionMatch) return block.from + captionMatch.index;
+    if (captionMatch) return block.from + captionMatch.index;
+    const table = parseVisualTable(raw);
+    const firstCell = table?.rows.flatMap(row => row.cells)[0];
+    if (firstCell) return block.from + firstCell.from;
+  }
+  if (/^\\begin\{[^}]+\}/.test(raw)) {
+    const firstNewline = raw.indexOf('\n');
+    if (firstNewline >= 0) {
+      let cursor = firstNewline + 1;
+      while (cursor < raw.length) {
+        const lineEnd = raw.indexOf('\n', cursor);
+        const end = lineEnd < 0 ? raw.length : lineEnd;
+        const lineText = raw.slice(cursor, end);
+        const trimmed = lineText.trim();
+        if (trimmed && !trimmed.startsWith('%') && !/^\\(?:centering|raggedright|raggedleft|label\{[^}]*\}|end\{[^}]+\})$/.test(trimmed)) {
+          return block.from + cursor + (lineText.length - lineText.trimStart().length);
+        }
+        if (lineEnd < 0) break;
+        cursor = lineEnd + 1;
+      }
+    }
+  }
+  return block.contentFrom;
+}
+
+function foldableSectionKeys(source: string, blocks: VisualBlock[], sections: ReturnType<typeof visualSections>) {
+  const counts = new Map<string, number>();
   const keys = new Map<number, string>();
-  for (const index of sections.keys()) {
+  for (const {index, endIndex} of sections.values()) {
     const {from, to} = blocks[index]!;
     const heading = source.slice(from, to);
-    const count = seen.get(heading) ?? 0;
-    seen.set(heading, count + 1);
-    keys.set(index, `${count}:${heading}`);
+    const count = counts.get(heading) ?? 0;
+    counts.set(heading, count + 1);
+    if (blocks.slice(index + 1, endIndex).some(block => !isHiddenMetadata(block))) keys.set(index, `${count}:${heading}`);
   }
   return keys;
 }
 
-function isHiddenMetadata(block: VisualBlock) {
-  return block.label === 'Page break' || block.label === 'Comment' || block.label === 'Label' || block.label === 'Document settings';
-}
-
-export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function VisualEditor({value, path, sourcePath = path, readOnly = false, onChange, onSave, onOpenCode, onCursorLineChange, onSyncToPdf, projectFiles, onOpenProjectFile, layout = null, toolbarHost, canEditRange, onSourcePosition, media, mediaEnabled = true, mediaSourceAt}, forwardedRef) {
+export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function VisualEditor({value, path, sourcePath = path, sourceValue = value, projectSource, extractSource, readOnly = false, onChange, onSave, onOpenCode, onCursorLineChange, onSyncToPdf, projectFiles, onOpenProjectFile, layout = null, toolbarHost, canEditRange, defaultInsertOffset = null, onSourcePosition, media, mediaEnabled = true, mediaSourceAt}, forwardedRef) {
   const [pendingParagraph, setPendingParagraph] = useState<number | null>(null);
   const pendingParagraphRef = useRef<number | null>(null);
   const pendingScaffold = useRef<number | null>(null);
@@ -243,20 +444,20 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [formulaTarget, setFormulaTarget] = useState<FormulaTarget | null>(null);
   const [blockMenu, setBlockMenu] = useState<BlockMenu | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [collapsedKeys, setCollapsedKeys] = useState(() => new Set<string>());
+  useEffect(() => setCollapsedKeys(keys => keys.size ? new Set() : keys), [path]);
   const [drag, setDrag] = useState<{snapshot: string; index: number; move: VisualMove} | null>(null);
   const [dropMarker, setDropMarker] = useState<{index: number; side: VisualDrop['side']} | null>(null);
   const sections = useMemo(() => visualSections(documentModel.blocks), [documentModel]);
   const headingNumbers = useMemo(() => visualHeadingNumbers(value, documentModel), [value, documentModel]);
-  const headingKeys = useMemo(() => sectionHeadingKeys(value, documentModel.blocks, sections), [documentModel, sections, value]);
+  const sectionKeys = useMemo(() => foldableSectionKeys(value, documentModel.blocks, sections), [value, documentModel, sections]);
   const collapsedSections = useMemo(() => {
-    const collapsed = new Set<number>();
-    for (const [index, section] of sections) {
-      const key = headingKeys.get(index)!;
-      if (!expanded.has(key) && section.endIndex > index + 1) collapsed.add(index);
+    const indexes = new Set<number>();
+    for (const [index, key] of sectionKeys) {
+      if (collapsedKeys.has(key)) indexes.add(index);
     }
-    return collapsed;
-  }, [sections, headingKeys, expanded]);
+    return indexes;
+  }, [collapsedKeys, sectionKeys]);
   const hiddenRows = useMemo(() => {
     const hidden = new Set<number>();
     let foldedUntil = 0;
@@ -277,11 +478,36 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const menuRef = useRef<HTMLDivElement>(null);
   const savedSelection = useRef<Range | null>(null);
   const formatting = useRef(false);
+  const composingNodes = useRef(new Set<EventTarget>());
+  const hasActiveComposition = () => {
+    for (const node of composingNodes.current) {
+      if (node instanceof Node && !node.isConnected) composingNodes.current.delete(node);
+    }
+    return composingNodes.current.size > 0;
+  };
   const lastInlineEdit = useRef<{source: string; from: number; content: string} | null>(null);
-  const history = useRef<{past: string[]; future: string[]; expected: string; sourcePath: string; lastEdit: number; lastBlock: number | string}>({
-    past: [], future: [], expected: value, sourcePath, lastEdit: 0, lastBlock: -1
+  const history = useRef<{
+    past: string[];
+    future: string[];
+    sourcePast: string[];
+    sourceFuture: string[];
+    pastPending: Array<number | null>;
+    futurePending: Array<number | null>;
+    pastScaffold: boolean[];
+    futureScaffold: boolean[];
+    expected: string;
+    expectedSource: string;
+    sourcePath: string;
+    lastEdit: number;
+    lastBlock: number | string;
+  }>({
+    past: [], future: [], sourcePast: [], sourceFuture: [],
+    pastPending: [], futurePending: [], pastScaffold: [], futureScaffold: [],
+    expected: value, expectedSource: sourceValue, sourcePath, lastEdit: 0, lastBlock: -1
   });
   const latest = useRef(value); latest.current = value;
+  const latestSource = useRef(sourceValue); latestSource.current = sourceValue;
+  const projectSourceRef = useRef(projectSource); projectSourceRef.current = projectSource;
   const model = useRef(documentModel); model.current = documentModel;
   const activeBlock = active === null ? undefined : documentModel.blocks[active];
   const formulaDisabled = formulaTarget !== null && (readOnly || formulaTarget.snapshot !== value || formulaTarget.path !== sourcePath);
@@ -291,37 +517,77 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const canUndo = !readOnly && historyAligned && history.current.past.length > 0;
   const canRedo = !readOnly && historyAligned && history.current.future.length > 0;
   const lineAt = (offset: number) => value.slice(0, offset).split('\n').length;
-  const getLineFromOffset = (block: VisualBlock, charOffset: number) => {
-    const blockText = value.slice(block.contentFrom, block.contentTo);
-    const clamped = Math.max(0, Math.min(charOffset, blockText.length));
-    const extraLines = blockText.slice(0, clamped).split('\n').length - 1;
-    return lineAt(block.contentFrom) + extraLines;
-  };
   const update = (next: string, editGroup: number | string = -1, replacePending = false) => {
     if (readOnly || next === latest.current || onChange(next) === false) return false;
+    const nextSource = extractSource ? extractSource(next) : next;
     const state = history.current;
     if (state.sourcePath !== sourcePath || state.expected !== latest.current) {
-      state.past = []; state.future = []; state.sourcePath = sourcePath; state.lastEdit = 0; state.lastBlock = -1;
+      state.past = []; state.future = []; state.sourcePast = []; state.sourceFuture = [];
+      state.pastPending = []; state.futurePending = []; state.pastScaffold = []; state.futureScaffold = [];
+      state.sourcePath = sourcePath; state.lastEdit = 0; state.lastBlock = -1;
     }
-    if (!replacePending && (editGroup === -1 || state.lastBlock !== editGroup || Date.now() - state.lastEdit > 700)) state.past.push(latest.current);
+    if (!replacePending && (editGroup === -1 || state.lastBlock !== editGroup || Date.now() - state.lastEdit > 700)) {
+      state.past.push(latest.current);
+      state.sourcePast.push(latestSource.current);
+      state.pastPending.push(pendingParagraphRef.current);
+      state.pastScaffold.push(pendingScaffold.current !== null && pendingScaffold.current === pendingParagraphRef.current);
+    }
     state.past = state.past.slice(-100);
-    state.future = []; state.expected = next; state.lastEdit = Date.now(); state.lastBlock = editGroup;
+    state.sourcePast = state.sourcePast.slice(-100);
+    state.pastPending = state.pastPending.slice(-100);
+    state.pastScaffold = state.pastScaffold.slice(-100);
+    state.future = []; state.sourceFuture = [];
+    state.futurePending = []; state.futureScaffold = [];
+    state.expected = next;
+    state.expectedSource = nextSource ?? next;
+    state.lastEdit = Date.now(); state.lastBlock = editGroup;
     latest.current = next;
+    if (nextSource !== null) latestSource.current = nextSource;
     pendingScaffold.current = null;
     setHistoryVersion(version => version + 1);
     return true;
   };
   useEffect(() => {
-    // Disk reloads, AI updates, conflict resolutions and switching source files in a projection invalidate old history.
-    if (history.current.expected !== value || history.current.sourcePath !== sourcePath) {
-      history.current = {past: [], future: [], expected: value, sourcePath, lastEdit: 0, lastBlock: -1};
-      pendingScaffold.current = null;
-      savedSelection.current = null; setPending(null); setActive(null); setSelectionExists(false); setHistoryVersion(version => version + 1);
+    const state = history.current;
+    if (state.expected === value && state.sourcePath === sourcePath) return;
+    // Preserve history across async multi-file projection load or sibling-file updates when the active source file itself is unchanged.
+    if (state.sourcePath === sourcePath && state.expectedSource === sourceValue) {
+      const mapSnapshot = projectSourceRef.current ?? ((snapshot: string) => snapshot);
+      const nextPast = state.sourcePast.map(mapSnapshot);
+      const nextFuture = state.sourceFuture.map(mapSnapshot);
+      if (nextPast.every((item): item is string => item !== null) && nextFuture.every((item): item is string => item !== null)) {
+        state.past = nextPast;
+        state.future = nextFuture;
+        state.pastPending = nextPast.map(() => null);
+        state.futurePending = nextFuture.map(() => null);
+        state.pastScaffold = nextPast.map(() => false);
+        state.futureScaffold = nextFuture.map(() => false);
+        state.expected = value;
+        state.expectedSource = sourceValue;
+        state.lastBlock = -1;
+        latest.current = value;
+        latestSource.current = sourceValue;
+        pendingScaffold.current = null;
+        savedSelection.current = null; setPending(null); setActive(null); setSelectionExists(false);
+        setHistoryVersion(version => version + 1);
+        return;
+      }
     }
-  }, [value, sourcePath]);
+    // Disk reloads, AI updates, conflict resolutions and switching source files in a projection invalidate old history.
+    history.current = {
+      past: [], future: [], sourcePast: [], sourceFuture: [],
+      pastPending: [], futurePending: [], pastScaffold: [], futureScaffold: [],
+      expected: value, expectedSource: sourceValue, sourcePath, lastEdit: 0, lastBlock: -1
+    };
+    pendingScaffold.current = null;
+    savedSelection.current = null; setPending(null); setActive(null); setSelectionExists(false); setHistoryVersion(version => version + 1);
+  }, [value, sourceValue, sourcePath]);
   useEffect(() => {
     if (!blockMenu) return;
-    if (readOnly || blockMenu.snapshot !== value) {setBlockMenu(null); return;}
+    if (blockMenu.snapshot !== value || blockMenu.sourcePath !== sourcePath || (readOnly && blockMenu.deletion)) {
+      setBlockMenu(null);
+      return;
+    }
     menuRef.current?.querySelector('button')?.focus({preventScroll: true});
     const dismiss = () => setBlockMenu(null);
     const dismissOutside = (event: PointerEvent) => {
@@ -335,7 +601,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       window.removeEventListener('resize', dismiss);
       window.removeEventListener('blur', dismiss);
     };
-  }, [blockMenu, readOnly, value]);
+  }, [blockMenu, readOnly, sourcePath, value]);
   useEffect(() => {
     return () => {
       if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
@@ -353,60 +619,38 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
         const block = active !== null ? documentModel.blocks[active] : undefined;
         if (host && block && block.kind !== 'protected') {
           const sourceOffset = inlineSourceOffset(host, range.startContainer, range.startOffset);
-          onSourcePosition?.(block.contentFrom + (sourceOffset ?? 0), false);
-          try {
-            const preRange = document.createRange();
-            preRange.selectNodeContents(host);
-            preRange.setEnd(range.startContainer, range.startOffset);
-            const currentLine = getLineFromOffset(block, preRange.toString().length);
-            onCursorLineChange?.(currentLine);
-          } catch {
-            onCursorLineChange?.(lineAt(block.contentFrom));
-          }
+          const resolvedOffset = block.contentFrom + (sourceOffset ?? 0);
+          onSourcePosition?.(resolvedOffset, false);
+          onCursorLineChange?.(lineAt(resolvedOffset));
         }
       }
-      setSelectionExists(Boolean(inside && !range?.collapsed));
+      setSelectionExists(Boolean(host && range && inside && !range.collapsed && !touchesFontGroup(host, range)));
     };
     document.addEventListener('selectionchange', remember);
     return () => document.removeEventListener('selectionchange', remember);
   }, [active, documentModel, value, onCursorLineChange, onSourcePosition]);
-  const expandToBlock = (index: number, source = value, emptyAt = pendingParagraph) => {
-    const currentModel = source === value && emptyAt === pendingParagraph;
-    if (currentModel && !hiddenRows.has(index)) return;
-    const blocks = currentModel ? documentModel.blocks : documentWithPendingParagraph(source, emptyAt).blocks;
-    const containing = currentModel ? sections : visualSections(blocks);
-    const keys = currentModel ? headingKeys : sectionHeadingKeys(source, blocks, containing);
-    const ancestors = [...containing.values()].filter(section => section.index < index && index < section.endIndex);
-    if (ancestors.length) setExpanded(current => new Set([...current, ...ancestors.map(section => keys.get(section.index)!)]));
-  };
-  const syncExpandedHeadings = (prevSource: string, nextSource: string) => {
-    const prevBlocks = parseVisualDocument(prevSource).blocks;
-    const nextBlocks = parseVisualDocument(nextSource).blocks;
-    const prevKeys = sectionHeadingKeys(prevSource, prevBlocks, visualSections(prevBlocks));
-    const nextKeys = sectionHeadingKeys(nextSource, nextBlocks, visualSections(nextBlocks));
-    const nextKeySet = new Set(nextKeys.values());
-    const remaps: Array<[string, string]> = [];
-    for (const [index, oldKey] of prevKeys) {
-      const nextKey = nextKeys.get(index);
-      if (nextKey && nextKey !== oldKey && !nextKeySet.has(oldKey)) remaps.push([oldKey, nextKey]);
+  const revealBlock = (index: number) => {
+    if (index < 0 || collapsedKeys.size === 0) return;
+    const source = latest.current;
+    const isCurrent = source === value && pendingParagraphRef.current === pendingParagraph;
+    const blocks = isCurrent ? documentModel.blocks : documentWithPendingParagraph(source, pendingParagraphRef.current).blocks;
+    const ranges = isCurrent ? sections : visualSections(blocks);
+    const keys = isCurrent ? sectionKeys : foldableSectionKeys(source, blocks, ranges);
+    const ancestors = [...ranges.values()]
+      .filter(section => section.index < index && index < section.endIndex)
+      .map(section => keys.get(section.index))
+      .filter((key): key is string => key !== undefined && collapsedKeys.has(key));
+    if (ancestors.length) {
+      setCollapsedKeys(current => {
+        const next = new Set(current);
+        for (const key of ancestors) next.delete(key);
+        return next;
+      });
     }
-    if (!remaps.length) return;
-    setExpanded(current => {
-      let changed = false;
-      const updated = new Set(current);
-      for (const [oldKey, nextKey] of remaps) {
-        if (updated.has(oldKey)) {
-          updated.delete(oldKey);
-          updated.add(nextKey);
-          changed = true;
-        }
-      }
-      return changed ? updated : current;
-    });
   };
-  const focusBlock = (index: number, end = false, emptyAt = pendingParagraph) => {
+  const focusBlock = (index: number, end = false) => {
     if (index < 0) return;
-    expandToBlock(index, latest.current, emptyAt);
+    revealBlock(index);
     setActive(index);
     requestAnimationFrame(() => {
       const host = hosts.current.get(index);
@@ -450,9 +694,9 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       const offset = inlineSourceOffset(host, focus, selection.focusOffset);
       return block && offset !== null ? block.contentFrom + offset : null;
     },
-    jumpTo(line, column) {
+    jumpTo(line, column, {preserveScroll = false} = {}) {
       const offset = visualLineOffset(value, line, column);
-      const index = documentModel.blocks.findIndex(block => block.to >= offset && !isHiddenMetadata(block));
+      const index = documentModel.blocks.findIndex(block => (block.to > offset || block.from === offset) && !isHiddenMetadata(block));
       let target = index;
       if (target < 0) {
         target = documentModel.blocks.length - 1;
@@ -461,44 +705,44 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       const block = documentModel.blocks[target];
       if (!block) return;
 
-      const scrollIntoTarget = () => {
-        const row = rows.current.get(target);
-        if (typeof row?.scrollIntoView === 'function') {
-          row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }
-      };
-      if (rows.current.has(target) && !hiddenRows.has(target)) {
-        scrollIntoTarget();
-      } else {
-        requestAnimationFrame(scrollIntoTarget);
+      revealBlock(target);
+      if (!preserveScroll) {
+        setHighlightedIndex(target);
+        if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+        highlightTimer.current = window.setTimeout(() => setHighlightedIndex(null), 2200);
       }
-
-      setHighlightedIndex(target);
-      if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
-      highlightTimer.current = window.setTimeout(() => setHighlightedIndex(null), 2200);
-
       onSourcePosition?.(Math.max(block.contentFrom, Math.min(offset, block.contentTo)), false);
-      if (block.kind !== 'protected') {
-        focusBlock(target);
-        const targetCharOffset = Math.max(0, offset - block.contentFrom);
-        requestAnimationFrame(() => {
-          const host = hosts.current.get(target);
-          if (host) setCaretAtOffset(host, targetCharOffset);
-        });
-      } else {
-        expandToBlock(target);
-        requestAnimationFrame(() => {
-          const row = rows.current.get(target);
-          const cell = row && tableCellAt(row, offset);
+      if (block.kind !== 'protected') setActive(target);
+      requestAnimationFrame(() => {
+        const row = rows.current.get(target);
+        if (!row || row.hidden) return;
+        const host = hosts.current.get(target);
+        if (host) {
+          const relative = Math.max(0, offset - block.contentFrom);
+          if (!focusInlineFontText(host, relative)) {
+            host.focus({preventScroll: true});
+            setCaretAtOffset(host, relative);
+          }
+        } else {
+          const cell = tableCellAt(row, offset);
           if (cell) {
             cell.focus({preventScroll: true});
             setCaretAtOffset(cell, offset - tableCellPosition(cell));
-          } else row?.querySelector<HTMLElement>('button')?.focus();
-        });
-      }
+          } else if (!preserveScroll) row.querySelector<HTMLElement>('button')?.focus({preventScroll: true});
+        }
+        if (!preserveScroll) row.scrollIntoView?.({block: 'center', behavior: 'smooth'});
+      });
       onCursorLineChange?.(line);
     },
-    focus() {focusBlock(active ?? documentModel.blocks.findIndex(block => block.kind !== 'protected'));}
+    focus() {focusBlock(active ?? documentModel.blocks.findIndex(block => block.kind !== 'protected'));},
+    runCommand(command) {
+      if (command === 'selectAll') {
+        const paper = editorRoot.current?.querySelector('.visual-paper');
+        if (paper) window.getSelection()?.selectAllChildren(paper);
+        return;
+      }
+      travel(command === 'undo' ? 'past' : 'future');
+    }
   }));
   const currentDocumentModel = () => latest.current === value && pendingParagraphRef.current === pendingParagraph
     ? model.current
@@ -506,53 +750,120 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const edit = (index: number, content: string, editGroup: number | string = index) => {
     if (formatting.current) return;
     const previous = latest.current;
-    const block = currentDocumentModel().blocks[index];
+    const currentModel = currentDocumentModel();
+    const block = currentModel.blocks[index];
     if (!block || block.kind === 'protected' || !canChangeBlock(block)) return;
+    const normalizedContent = block.kind === 'item' ? escapeListItemContent(content) : content;
     const last = lastInlineEdit.current;
-    if (last?.source === previous && last.from === block.contentFrom && last.content === content) return;
-    const next = replaceVisualRange(previous, block.contentFrom, block.contentTo, content);
+    if (last?.source === previous && last.from === block.contentFrom && last.content === normalizedContent) return;
+    const contentTo = blockContentEnd(previous, block);
+    const next = replaceVisualRange(previous, block.contentFrom, contentTo, normalizedContent);
     const replacesScaffold = pendingScaffold.current !== null && block.from === pendingScaffold.current
       && history.current.sourcePath === sourcePath && history.current.expected === previous && history.current.past.length > 0;
     if (!update(next, editGroup, replacesScaffold)) {
       const host = hosts.current.get(index);
       if (host && next !== latest.current) {
-        renderInline(host, latest.current.slice(block.contentFrom, block.contentTo));
+        renderEditableInline(host, latest.current.slice(block.contentFrom, blockContentEnd(latest.current, block)), false);
         if (media && mediaEnabled) showInlineGraphics(host, media, mediaSourceAt?.(block.contentFrom) ?? path);
       }
       return;
     }
     pendingScaffold.current = null;
-    if (block.kind === 'heading') syncExpandedHeadings(previous, next);
-    if (block.kind === 'paragraph' && !content.trim()) setPending(block.from);
-    else if (block.from === pendingParagraphRef.current) setPending(null);
-    lastInlineEdit.current = {source: next, from: block.contentFrom, content};
+    if (block.kind === 'paragraph' && !normalizedContent.trim()) setPending(block.from);
+    else if (pendingParagraphRef.current !== null) setPending(null);
+    lastInlineEdit.current = {source: next, from: block.contentFrom, content: normalizedContent};
   };
-  const editTableCell = (block: VisualBlock, index: number, cell: TableCell, replacement: string, row: number) => {
-    if (!canChangeBlock(block) || latest.current !== value) return false;
-    const from = block.from + cell.from, to = block.from + cell.to;
+  const editTableCell = (index: number, cell: TableCell, replacement: string, row: number, discrete = false) => {
+    const currentModel = currentDocumentModel();
+    const block = currentModel.blocks[index];
+    if (!block || block.kind !== 'protected' || block.label !== 'Table' || !canChangeBlock(block)) return false;
+    const table = parseVisualTable(latest.current.slice(block.from, block.to));
+    const currentCell = table?.rows[row]?.cells.find(candidate => candidate.column === cell.column);
+    if (!currentCell || !currentCell.editable) return false;
+    const from = block.from + currentCell.from, to = block.from + currentCell.to;
+    const normalized = replacement.replace(/^[ \t]+|[ \t]+$/g, '');
+    if (latest.current.slice(from, to) === normalized) return true;
+    if (!update(replaceVisualRange(latest.current, from, to, normalized), discrete ? -1 : `table:${index}:${row}:${cell.column}`)) return false;
     pendingScaffold.current = null;
-    return update(replaceVisualRange(value, from, to, replacement), `table:${index}:${row}:${cell.column}`);
+    if (pendingParagraphRef.current !== null) setPending(null);
+    return true;
+  };
+  const syncMountedEditorsToSource = (source: string, nextBlocks: VisualBlock[]) => {
+    for (const [index, host] of hosts.current) {
+      if (host.closest('[hidden]')) continue;
+      const block = nextBlocks[index];
+      if (!block || block.kind === 'protected') continue;
+      const content = source.slice(block.contentFrom, blockContentEnd(source, block));
+      if (serializeInline(host) !== content) {
+        renderEditableInline(host, content, !canChangeBlock(block));
+      }
+    }
+    for (const [index, rowEl] of rows.current) {
+      if (rowEl.hidden) continue;
+      const block = nextBlocks[index];
+      if (!block || block.kind !== 'protected' || block.label !== 'Table') continue;
+      const table = parseVisualTable(source.slice(block.from, block.to));
+      if (!table) continue;
+      table.rows.forEach((tableRow, rowIndex) => {
+        for (const cell of tableRow.cells) {
+          const cellEl = rowEl.querySelector<HTMLElement>(`[aria-label="Row ${rowIndex + 1}, column ${cell.column + 1}"]`);
+          const cellSource = source.slice(block.from + cell.from, block.from + cell.to);
+          if (cellEl && serializeInline(cellEl) !== cellSource) renderInline(cellEl, cellSource);
+        }
+      });
+    }
   };
   const travel = (direction: 'past' | 'future') => {
-    if (readOnly) return;
+    if (readOnly || hasActiveComposition()) return;
     const state = history.current;
     if (state.sourcePath !== sourcePath || state.expected !== latest.current) return;
     const next = state[direction].at(-1);
+    const sourceBucket = direction === 'past' ? 'sourcePast' : 'sourceFuture';
+    const oppositeSourceBucket = direction === 'past' ? 'sourceFuture' : 'sourcePast';
+    const pendingBucket = direction === 'past' ? 'pastPending' : 'futurePending';
+    const oppositePendingBucket = direction === 'past' ? 'futurePending' : 'pastPending';
+    const scaffoldBucket = direction === 'past' ? 'pastScaffold' : 'futureScaffold';
+    const oppositeScaffoldBucket = direction === 'past' ? 'futureScaffold' : 'pastScaffold';
+    const nextSource = state[sourceBucket].at(-1);
+    const nextPending = state[pendingBucket].at(-1) ?? null;
+    const nextScaffold = state[scaffoldBucket].at(-1) ?? false;
     if (next === undefined || onChange(next) === false) return;
     const previous = latest.current;
+    const previousSource = latestSource.current;
+    const previousPending = pendingParagraphRef.current;
+    const previousScaffold = pendingScaffold.current !== null && pendingScaffold.current === previousPending;
     state[direction].pop();
+    state[sourceBucket].pop();
+    state[pendingBucket].pop();
+    state[scaffoldBucket].pop();
     state[direction === 'past' ? 'future' : 'past'].push(previous);
-    state.expected = next; state.lastBlock = -1;
-    latest.current = next; pendingScaffold.current = null; savedSelection.current = null; setPending(null);
-    syncExpandedHeadings(previous, next);
+    state[oppositeSourceBucket].push(previousSource);
+    state[oppositePendingBucket].push(previousPending);
+    state[oppositeScaffoldBucket].push(previousScaffold);
+    state.expected = next;
+    state.expectedSource = nextSource ?? next;
+    state.lastBlock = -1;
+    latest.current = next;
+    latestSource.current = state.expectedSource;
+    pendingScaffold.current = nextScaffold ? nextPending : null;
+    savedSelection.current = null;
+    setPending(nextPending);
+    const nextModel = documentWithPendingParagraph(next, nextPending);
+    syncMountedEditorsToSource(next, nextModel.blocks);
     setSelectionExists(false); setHistoryVersion(version => version + 1);
   };
   const format = (command: 'bold' | 'italic' | 'underline') => {
     if (!editable || active === null) return;
-    const host = hosts.current.get(active), range = savedSelection.current;
-    if (!host || !range || range.collapsed || !host.contains(range.commonAncestorContainer)) return;
+    const host = hosts.current.get(active);
+    if (!host) return;
+    const selection = window.getSelection();
+    const liveRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const range = liveRange && !liveRange.collapsed && host.contains(liveRange.commonAncestorContainer)
+      ? liveRange
+      : savedSelection.current;
+    if (!range || range.collapsed || !host.contains(range.commonAncestorContainer) || touchesFontGroup(host, range)) return;
     host.focus();
-    const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+    if (range !== liveRange) {selection?.removeAllRanges(); selection?.addRange(range);}
     formatting.current = true;
     try {
       if (typeof document.execCommand === 'function') document.execCommand(command);
@@ -564,17 +875,18 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const changeStyle = (style: string) => {
     if (!activeBlock || active === null || !editable) return;
     const previous = latest.current;
-    const block = currentDocumentModel().blocks[active];
+    const currentModel = currentDocumentModel();
+    const block = currentModel.blocks[active];
     if (!block) return;
     const next = setVisualStyle(previous, block, style);
-    if (update(next)) { pendingScaffold.current = null; syncExpandedHeadings(previous, next); }
+    if (update(next)) { pendingScaffold.current = null; if (pendingParagraphRef.current !== null) setPending(null); }
     focusBlock(active, true);
   };
   const makeList = (type: 'itemize' | 'enumerate') => {
     if (!activeBlock || active === null || !editable) return;
     const block = currentDocumentModel().blocks[active];
     if (!block) return;
-    if (update(setVisualList(latest.current, block, type))) pendingScaffold.current = null;
+    if (update(setVisualList(latest.current, block, type))) { pendingScaffold.current = null; if (pendingParagraphRef.current !== null) setPending(null); }
     focusBlock(active, true);
   };
   const addParagraph = (atEnd = false) => {
@@ -584,22 +896,41 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     const target = canEditRange
       ? (!atEnd && activeCurrent && canChangeBlock(activeCurrent) ? activeCurrent : [...currentModel.blocks].reverse().find(canChangeBlock))
       : !atEnd ? activeCurrent : undefined;
-    const at = target ? target.listTo ?? target.to : currentModel.bodyTo;
+    const fallbackAt = defaultInsertOffset !== null ? defaultInsertOffset : currentModel.bodyTo;
+    const at = target ? target.listTo ?? target.to : fallbackAt;
+    if (canEditRange && !canEditRange(at, at)) return;
+    if (!target && defaultInsertOffset === at) {
+      const before = latest.current.slice(0, at);
+      const after = latest.current.slice(at);
+      if (/(?:^|\r?\n[ \t]*\r?\n)$/.test(before) && /^(?:\r?\n[ \t]*\r?\n|$)/.test(after)) {
+        pendingScaffold.current = null;
+        setPending(at);
+        focusBlock(currentModel.blocks.filter(block => block.from < at).length);
+        return;
+      }
+    }
     const result = insertVisualParagraph(latest.current, at, currentModel.blocks);
     if (update(result.source)) {
       pendingScaffold.current = result.emptyAt ?? null;
       setPending(result.emptyAt ?? null);
-      focusBlock(result.focusIndex, false, result.emptyAt ?? null);
+      focusBlock(result.focusIndex);
     }
   };
   const splitBlock = (index: number, before: string, after: string) => {
     const currentModel = currentDocumentModel();
-    const result = splitVisualBlock(latest.current, currentModel.blocks, index, before, after);
+    const block = currentModel.blocks[index];
+    const previous = latest.current;
+    const result = splitVisualBlock(previous, currentModel.blocks, index, before, after);
     if (!result) return;
+    const originalContent = block ? previous.slice(block.contentFrom, blockContentEnd(previous, block)) : '';
+    const createsScaffold = Boolean(
+      block && block.kind !== 'item' && result.emptyAt !== undefined
+      && ((!after && before === originalContent) || (block.kind === 'paragraph' && !before && after === originalContent))
+    );
     if (update(result.source)) {
-      pendingScaffold.current = null;
+      pendingScaffold.current = createsScaffold ? (result.emptyAt ?? null) : null;
       setPending(result.emptyAt ?? null);
-      focusBlock(result.focusIndex, false, result.emptyAt ?? null);
+      focusBlock(result.focusIndex);
     }
   };
   const joinBlocks = (index: number, backward: boolean) => {
@@ -607,9 +938,46 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     const previousIndex = backward ? index - 1 : index;
     const previous = currentModel.blocks[previousIndex], current = currentModel.blocks[previousIndex + 1];
     if (!previous || !current) return;
-    if (current.from === pendingParagraphRef.current) {pendingScaffold.current = null; setPending(null); focusBlock(previousIndex, true, null); return;}
+    const pendingMatch = current.from === pendingParagraphRef.current
+      ? 'current'
+      : previous.from === pendingParagraphRef.current
+        ? 'previous'
+        : null;
+    if (pendingMatch !== null) {
+      const pendingBlock = pendingMatch === 'current' ? current : previous;
+      const focusAtEnd = pendingMatch === 'current';
+      const state = history.current;
+      if (pendingScaffold.current === pendingBlock.from && state.sourcePath === sourcePath && state.expected === latest.current && state.past.length > 0) {
+        const reverted = state.past.at(-1)!;
+        const revertedSource = state.sourcePast.at(-1);
+        const revertedPending = state.pastPending.at(-1) ?? null;
+        const revertedScaffold = state.pastScaffold.at(-1) ?? false;
+        if (onChange(reverted) === false) return;
+        state.past.pop();
+        state.sourcePast.pop();
+        state.pastPending.pop();
+        state.pastScaffold.pop();
+        state.expected = reverted;
+        state.expectedSource = revertedSource ?? reverted;
+        state.lastBlock = -1;
+        latest.current = reverted;
+        latestSource.current = state.expectedSource;
+        pendingScaffold.current = revertedScaffold ? revertedPending : null;
+        savedSelection.current = null;
+        setPending(revertedPending);
+        const revertedModel = documentWithPendingParagraph(reverted, revertedPending);
+        syncMountedEditorsToSource(reverted, revertedModel.blocks);
+        setSelectionExists(false);
+        setHistoryVersion(version => version + 1);
+        focusBlock(previousIndex, focusAtEnd);
+        return;
+      }
+      if (pendingMatch === 'current') {
+        pendingScaffold.current = null; setPending(null); focusBlock(previousIndex, true); return;
+      }
+    }
     const result = mergeVisualBlocks(latest.current, previous, current);
-    if (result !== null && update(result)) {pendingScaffold.current = null; setPending(null); focusBlock(previousIndex, true, null);}
+    if (result !== null && update(result)) {pendingScaffold.current = null; setPending(null); focusBlock(previousIndex, true);}
   };
 
   const openNewFormula = () => {
@@ -623,7 +991,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     const range = cursorBlock ? liveRange : savedSelection.current;
     const returnTo = host && range && host.contains(range.commonAncestorContainer) ? range.cloneRange() : null;
     let inlineAt: number | null = null;
-    if (host && block && returnTo && canChangeBlock(block) && serializeInline(host) === value.slice(block.contentFrom, block.contentTo)) {
+    if (host && block && returnTo && !touchesFontGroup(host, returnTo) && canChangeBlock(block) && serializeInline(host) === value.slice(block.contentFrom, blockContentEnd(value, block))) {
       const offset = inlineSourceOffset(host, returnTo.endContainer, returnTo.endOffset);
       const inComment = offset !== null && [...host.querySelectorAll<HTMLElement>('[data-latex^="%"]')].some(token => {
         const comment = token.dataset.latex!;
@@ -637,7 +1005,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     }
     const following = index === null ? undefined : documentModel.blocks[index + 1];
     const afterBlock = following?.label === 'Label' ? following.to : block?.listTo ?? block?.to;
-    const displayAt = [afterBlock, documentModel.bodyTo, ...documentModel.blocks.slice().reverse().map(row => row.listTo ?? row.to)]
+    const displayAt = [afterBlock, documentModel.bodyTo, ...documentModel.blocks.slice().reverse().map(row => row.listTo ?? row.to), defaultInsertOffset ?? undefined]
       .filter((offset): offset is number => offset !== undefined)
       .map(offset => value[offset - 1] === '\r' && value[offset] === '\n' ? offset - 1 : offset)
       .find(offset => canEditRange?.(offset, offset) ?? true) ?? null;
@@ -651,7 +1019,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
   const inlineFormulaRange = (index: number, token: HTMLElement) => {
     const block = documentModel.blocks[index], host = hosts.current.get(index);
     const raw = token.dataset.latex;
-    if (!block || !host || !raw || serializeInline(host) !== value.slice(block.contentFrom, block.contentTo)) return null;
+    if (!block || !host || !raw || serializeInline(host) !== value.slice(block.contentFrom, blockContentEnd(value, block))) return null;
     const relative = inlineTokenOffset(host, token);
     if (relative === null) return null;
     const from = block.contentFrom + relative;
@@ -703,9 +1071,9 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     setPending(null);
     savedSelection.current = null;
     setFormulaTarget(null);
-    if ('displayAt' in formulaTarget && !inline) {
+    if ('displayAt' in formulaTarget && !inline && collapsedKeys.size) {
       const index = parseVisualDocument(next).blocks.findIndex(block => block.label === 'Equation' && block.from >= from && block.from < from + replacement.length);
-      if (index >= 0) expandToBlock(index, next, null);
+      revealBlock(index);
     }
     if (insertedInline) requestAnimationFrame(() => {
       if (latest.current !== next) return;
@@ -724,31 +1092,79 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     return true;
   };
 
+  const sourceOffsetAt = (index: number, block: VisualBlock, event: React.MouseEvent): { offset: number; hasPointerOffset: boolean; hasExactColumn: boolean } => {
+    const pointer = event.clientX !== 0 || event.clientY !== 0;
+    const selection = window.getSelection();
+    const caret = pointer ? document.caretRangeFromPoint?.(event.clientX, event.clientY)
+      : selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const targetEl = event.target instanceof Element ? event.target : event.target instanceof Node ? event.target.parentElement : null;
+    const caretEl = caret ? (caret.startContainer instanceof Element ? caret.startContainer : caret.startContainer.parentElement) : null;
+    const opaqueToken = targetEl?.closest<HTMLElement>('[data-latex]') ?? caretEl?.closest<HTMLElement>('[data-latex]') ?? null;
+    const cell = tableCellEditor(event.target as Node)
+      ?? targetEl?.closest('td, th')?.querySelector<HTMLElement>('[data-visual-cell-from]')
+      ?? null;
+    if (cell) {
+      if (opaqueToken && cell.contains(opaqueToken)) {
+        const tokenOffset = inlineTokenOffset(cell, opaqueToken);
+        if (tokenOffset !== null) {
+          return { offset: Number(cell.dataset.visualCellFrom) + tokenOffset, hasPointerOffset: true, hasExactColumn: true };
+        }
+      }
+      const hasCaret = Boolean(caret && cell.contains(caret.startContainer));
+      return {
+        offset: tableCellPosition(cell, hasCaret ? caret!.startContainer : undefined, hasCaret ? caret!.startOffset : 0),
+        hasPointerOffset: hasCaret,
+        hasExactColumn: true
+      };
+    }
+    const host = hosts.current.get(index);
+    if (!host) return { offset: protectedBlockPdfOffset(value, block, event.target), hasPointerOffset: false, hasExactColumn: false };
+    const offset = opaqueToken && host.contains(opaqueToken) ? inlineTokenOffset(host, opaqueToken)
+      : caret ? inlineSourceOffset(host, caret.startContainer, caret.startOffset) : null;
+    if (offset !== null) return { offset: block.contentFrom + offset, hasPointerOffset: true, hasExactColumn: true };
+    return { offset: firstContentOffset(value, block), hasPointerOffset: false, hasExactColumn: false };
+  };
+
   const openBlockMenu = (index: number, block: VisualBlock, event: React.MouseEvent<HTMLDivElement>) => {
     setBlockMenu(null);
-    if (readOnly || !documentModel.complete || formulaTarget || detailsOpen) return;
+    if (formulaTarget || detailsOpen) return;
     const token = event.target instanceof Element ? event.target.closest<HTMLElement>('.visual-inline-math') : null;
-    const range = token ? inlineFormulaRange(index, token) : visualBlockDeletionRange(value, documentModel, index);
-    if (!range || (canEditRange && !canEditRange(range.from, range.to))) return;
+    const range = !readOnly && documentModel.complete && !inlineFontTextEditor(event.target as Node)
+      ? token ? inlineFormulaRange(index, token) : visualBlockDeletionRange(value, documentModel, index)
+      : null;
+    const deletion = range && (canEditRange?.(range.from, range.to) ?? true)
+      ? {range, label: token ? 'Delete inline formula' : blockDeleteActions[block.label ?? block.kind] ?? 'Delete block'}
+      : null;
+    const pdfTarget = onSyncToPdf ? sourceOffsetAt(index, block, event) : null;
+    const pdfOffset = pdfTarget ? pdfTarget.offset : null;
+    if (!deletion && pdfOffset === null) return;
     event.preventDefault();
     const row = event.currentTarget;
     const bounds = row.getBoundingClientRect();
     const anchored = event.clientX !== 0 || event.clientY !== 0;
     const focused = document.activeElement;
     setBlockMenu({
-      index, range, snapshot: value,
+      index, deletion, pdfOffset, pdfExactColumn: pdfTarget?.hasExactColumn ?? false, snapshot: value, sourcePath,
       x: Math.max(0, Math.min(anchored ? event.clientX : bounds.left, window.innerWidth - 180)),
-      y: Math.max(0, Math.min(anchored ? event.clientY : bounds.top, window.innerHeight - 48)),
-      action: token ? 'Delete inline formula' : blockDeleteActions[block.label ?? block.kind] ?? 'Delete block',
+      y: Math.max(0, Math.min(anchored ? event.clientY : bounds.top, window.innerHeight - (deletion && pdfOffset !== null ? 75 : 48))),
       returnFocus: focused instanceof HTMLElement && row.contains(focused) ? focused : hosts.current.get(index) ?? row.querySelector('button')
     });
   };
 
-  const deleteBlockFromMenu = () => {
-    if (!blockMenu) return;
+  const jumpToPdfFromMenu = () => {
+    if (!blockMenu || blockMenu.pdfOffset === null) return;
     setBlockMenu(null);
-    if (readOnly || blockMenu.snapshot !== latest.current) return;
-    const {from, to} = blockMenu.range;
+    if (blockMenu.snapshot !== latest.current || blockMenu.sourcePath !== sourcePath) return;
+    const {line, column} = visualLineColumn(value, blockMenu.pdfOffset);
+    blockMenu.returnFocus?.focus({preventScroll: true});
+    onSyncToPdf?.(line, blockMenu.pdfExactColumn ? column : 1);
+  };
+
+  const deleteBlockFromMenu = () => {
+    if (!blockMenu?.deletion) return;
+    setBlockMenu(null);
+    const {from, to} = blockMenu.deletion.range;
+    if (readOnly || blockMenu.snapshot !== latest.current || blockMenu.sourcePath !== sourcePath || !(canEditRange?.(from, to) ?? true)) return;
     const next = replaceVisualRange(blockMenu.snapshot, from, to, '');
     const blocks = parseVisualDocument(next).blocks;
     const following = blocks.findIndex(block => block.to > from);
@@ -758,7 +1174,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     setPending(null);
     savedSelection.current = null;
     setSelectionExists(false);
-    if (index >= 0) expandToBlock(index, next, null);
+    revealBlock(index);
     setActive(index < 0 ? null : index);
     requestAnimationFrame(() => {
       const row = rows.current.get(index);
@@ -794,8 +1210,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       if (drop.sectionIndex !== undefined) {
         while (index > drop.sectionIndex && hiddenRows.has(index)) index--;
       }
-      if (hiddenRows.has(index)) continue;
-      if (drop.sectionIndex === undefined && drop.side === 'after' && collapsedSections.has(index)) continue;
+      if (hiddenRows.has(index) || (drop.sectionIndex === undefined && drop.side === 'after' && collapsedSections.has(index))) continue;
       const edges = targets.get(index) ?? {};
       edges[drop.side] = drop;
       targets.set(index, edges);
@@ -834,26 +1249,13 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     event.stopPropagation();
     const block = documentModel.blocks[index];
     if (!block) return;
-    let line = lineAt(block.contentFrom ?? block.from);
-    const host = hosts.current.get(index);
-    if (host && block.kind !== 'protected') {
-      let charOffset = 0;
-      if (typeof document.caretRangeFromPoint === 'function') {
-        const range = document.caretRangeFromPoint(event.clientX, event.clientY);
-        if (range && host.contains(range.startContainer)) {
-          try {
-            const preRange = document.createRange();
-            preRange.selectNodeContents(host);
-            preRange.setEnd(range.startContainer, range.startOffset);
-            charOffset = preRange.toString().length;
-          } catch {
-            // ignore
-          }
-        }
-      }
-      line = getLineFromOffset(block, charOffset);
+    const target = sourceOffsetAt(index, block, event);
+    if (target.hasPointerOffset) {
+      const {line, column} = visualLineColumn(value, target.offset);
+      onSyncToPdf?.(line, column);
+    } else {
+      onSyncToPdf?.(lineAt(target.offset));
     }
-    onSyncToPdf?.(line);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -864,28 +1266,34 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       const cell = tableCellEditor(document.activeElement);
       if (cell && editorRoot.current?.contains(cell)) {
         const selection = window.getSelection();
-        onSyncToPdf?.(lineAt(tableCellPosition(cell, selection?.focusNode ?? undefined, selection?.focusOffset)));
+        const hasSelection = Boolean(selection?.focusNode && cell.contains(selection.focusNode));
+        const offset = tableCellPosition(cell, hasSelection ? selection!.focusNode! : undefined, hasSelection ? selection!.focusOffset : 0);
+        const {line, column} = visualLineColumn(value, offset);
+        if (hasSelection) onSyncToPdf?.(line, column);
+        else onSyncToPdf?.(line);
         return;
       }
-      let targetLine: number | undefined;
       if (active !== null && documentModel.blocks[active]) {
         const block = documentModel.blocks[active];
-        targetLine = lineAt(block.contentFrom ?? block.from);
         const host = hosts.current.get(active);
         const selection = window.getSelection();
-        if (selection?.rangeCount && host && host.contains(selection.getRangeAt(0).commonAncestorContainer)) {
-          try {
-            const range = selection.getRangeAt(0);
-            const preRange = document.createRange();
-            preRange.selectNodeContents(host);
-            preRange.setEnd(range.startContainer, range.startOffset);
-            targetLine = getLineFromOffset(block, preRange.toString().length);
-          } catch {
-            // fallback
+        if (host && selection?.rangeCount && host.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+          const range = selection.getRangeAt(0);
+          const relOffset = inlineSourceOffset(host, range.startContainer, range.startOffset);
+          if (relOffset !== null) {
+            const {line, column} = visualLineColumn(value, block.contentFrom + relOffset);
+            onSyncToPdf?.(line, column);
+            return;
           }
         }
+        const fallbackOffset = block.kind === 'protected'
+          ? protectedBlockPdfOffset(value, block)
+          : firstContentOffset(value, block);
+        onSyncToPdf?.(lineAt(fallbackOffset));
+        return;
       }
-      onSyncToPdf?.(targetLine);
+      const visibleOffset = visibleBlockOffset();
+      onSyncToPdf?.(visibleOffset !== null ? lineAt(visibleOffset) : undefined);
       return;
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
@@ -907,9 +1315,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     const target = event.target instanceof Element ? event.target : document.activeElement;
     if (target && (editorRoot.current.contains(target) || toolbarHost?.contains(target))) return;
     if (target && target !== document.body && target !== document.documentElement) {
-      if (target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], math-field, .cm-editor')) return;
-      const documentEditor = editorRoot.current.closest('.document-editor');
-      if (!documentEditor || !documentEditor.contains(target)) return;
+      if (target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], math-field, .cm-editor, .ai-chat-panel')) return;
     }
     event.preventDefault();
     travel(key === 'y' || event.shiftKey ? 'future' : 'past');
@@ -920,36 +1326,150 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     return () => window.removeEventListener('keydown', listener);
   }, []);
 
+  const beforeInputHandler = useRef<(event: InputEvent) => void>(() => {});
+  beforeInputHandler.current = (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if ((event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') && inlineFontTextEditor(target)) {
+      event.preventDefault();
+      return;
+    }
+    if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;
+    if (detailsOpen || formulaTarget || blockMenu) return;
+    if (!target || !editorRoot.current?.contains(target)) return;
+    if (target.closest('[role="dialog"], input, textarea, select, math-field')) return;
+    event.preventDefault();
+    travel(event.inputType === 'historyUndo' ? 'past' : 'future');
+  };
+  useEffect(() => {
+    const root = editorRoot.current;
+    if (!root) return;
+    const listener = (event: Event) => beforeInputHandler.current(event as InputEvent);
+    root.addEventListener('beforeinput', listener);
+    return () => root.removeEventListener('beforeinput', listener);
+  }, []);
+
   const toolbar = <div className="visual-toolbar" role="toolbar" aria-label="Document formatting">
       <div className="visual-tool-group">
         <button ref={undoButtonRef} className="visual-tool" type="button" aria-label="Undo" title="Undo (⌘/Ctrl Z)" disabled={!canUndo}
           onMouseDown={event => event.preventDefault()} onClick={() => travel('past')}><Undo2 aria-hidden="true"/></button>
         <button className="visual-tool" type="button" aria-label="Redo" title="Redo (⌘/Ctrl Shift Z)" disabled={!canRedo}
           onMouseDown={event => event.preventDefault()} onClick={() => travel('future')}><Redo2 aria-hidden="true"/></button>
-        <button className="visual-tool" type="button" aria-label="Bold" title="Bold (⌘/Ctrl B)" disabled={!editable || !selectionExists}
-          onMouseDown={event => event.preventDefault()} onClick={() => format('bold')}><Bold aria-hidden="true"/></button>
-        <button className="visual-tool" type="button" aria-label="Italic" title="Italic (⌘/Ctrl I)" disabled={!editable || !selectionExists}
-          onMouseDown={event => event.preventDefault()} onClick={() => format('italic')}><Italic aria-hidden="true"/></button>
       </div>
-      <button className="visual-insert visual-formula-trigger" type="button" aria-haspopup="dialog" aria-label="Formula" title="Formula" disabled={readOnly || !documentModel.complete}
-        onMouseDown={event => event.preventDefault()} onClick={openNewFormula}><Sigma aria-hidden="true"/><span>Formula</span></button>
-      <details className="visual-more">
-        <summary className="visual-tool" aria-label="More formatting" title="More formatting"><Ellipsis aria-hidden="true"/></summary>
-        <div className="visual-more-controls">
+      <div className="visual-tool-group">
         <label className="visual-style-select"><span className="visually-hidden">Text style</span><select value={activeBlock?.kind === 'heading' ? activeBlock.command?.replace(/\*$/, '') : 'paragraph'} disabled={!editable || activeBlock?.kind === 'item'} onChange={event => changeStyle(event.target.value)}>
           {styles.map(([command, label]) => <option key={command} value={command}>{label}</option>)}
           {activeBlock?.command && !styles.some(([command]) => command === activeBlock.command?.replace(/\*$/, '')) ? <option value={activeBlock.command.replace(/\*$/, '')}>Heading</option> : null}
         </select><ChevronDown aria-hidden="true"/></label>
-        <button className="visual-tool" aria-label="Underline" title="Underline" disabled={!editable || !selectionExists} onMouseDown={event => event.preventDefault()} onClick={() => format('underline')}><Underline/></button>
-        <button className="visual-tool" aria-label="Bulleted list" title="Bulleted list" aria-pressed={activeBlock?.list === 'itemize'} disabled={!editable} onMouseDown={event => event.preventDefault()} onClick={() => makeList('itemize')}><List/></button>
-        <button className="visual-tool" aria-label="Numbered list" title="Numbered list" aria-pressed={activeBlock?.list === 'enumerate'} disabled={!editable} onMouseDown={event => event.preventDefault()} onClick={() => makeList('enumerate')}><ListOrdered/></button>
-          <button className="visual-insert" type="button" disabled={readOnly || !documentModel.complete} onClick={() => addParagraph()}><Plus/>Text</button>
-          {details.length ? <button className="visual-tool" type="button" aria-label="Document details" title="Document title and author" disabled={!canEditDetails} onClick={() => setDetailsOpen(true)}><Settings2/></button> : null}
-        </div>
-      </details>
+        <button className="visual-tool" type="button" aria-label="Bold" title="Bold (⌘/Ctrl B)" disabled={!editable || !selectionExists}
+          onMouseDown={event => event.preventDefault()} onClick={() => format('bold')}><Bold aria-hidden="true"/></button>
+        <button className="visual-tool" type="button" aria-label="Italic" title="Italic (⌘/Ctrl I)" disabled={!editable || !selectionExists}
+          onMouseDown={event => event.preventDefault()} onClick={() => format('italic')}><Italic aria-hidden="true"/></button>
+        <button className="visual-tool" type="button" aria-label="Underline" title="Underline (⌘/Ctrl U)" disabled={!editable || !selectionExists}
+          onMouseDown={event => event.preventDefault()} onClick={() => format('underline')}><Underline aria-hidden="true"/></button>
+      </div>
+      <div className="visual-tool-group">
+        <button className="visual-tool" type="button" aria-label="Bulleted list" title="Bulleted list" aria-pressed={activeBlock?.list === 'itemize'} disabled={!editable}
+          onMouseDown={event => event.preventDefault()} onClick={() => makeList('itemize')}><List aria-hidden="true"/></button>
+        <button className="visual-tool" type="button" aria-label="Numbered list" title="Numbered list" aria-pressed={activeBlock?.list === 'enumerate'} disabled={!editable}
+          onMouseDown={event => event.preventDefault()} onClick={() => makeList('enumerate')}><ListOrdered aria-hidden="true"/></button>
+      </div>
+      <button className="visual-tool visual-formula-trigger" type="button" aria-haspopup="dialog" aria-label="Formula" title="Formula" disabled={readOnly || !documentModel.complete}
+        onMouseDown={event => event.preventDefault()} onClick={openNewFormula}><Sigma aria-hidden="true"/><span>Formula</span></button>
     </div>;
 
-  return <div ref={editorRoot} className="visual-editor" onKeyDown={handleKeyDown}>
+  const listNumbers = useMemo(() => {
+    const counts = new Map<number, number>();
+    return documentModel.blocks.map(block => {
+      if (block.kind !== 'item' || block.listFrom === undefined) return 0;
+      const next = (counts.get(block.listFrom) ?? 0) + 1;
+      counts.set(block.listFrom, next);
+      return next;
+    });
+  }, [documentModel]);
+
+  const editableActionsRef = useRef<EditableHandlers>({
+    register: () => {}, onEdit: () => {}, onFocus: () => {}, onEnter: () => {}, onBoundary: () => {}, onOpenFormula: () => {}, onAltClick: () => {}
+  });
+  editableActionsRef.current = {
+    register: (key, host) => {if (host) hosts.current.set(key, host); else hosts.current.delete(key);},
+    onEdit: edit,
+    onFocus: key => {
+      const target = model.current.blocks[key];
+      setActive(key);
+      savedSelection.current = null;
+      if (target) {
+        onCursorLineChange?.(lineAt(target.contentFrom));
+        onSourcePosition?.(target.contentFrom, false);
+      }
+    },
+    onEnter: splitBlock,
+    onBoundary: joinBlocks,
+    onOpenFormula: openInlineFormula,
+    onAltClick: handleAltClick
+  };
+  const editableHandlers = useMemo<EditableHandlers>(() => ({
+    register: (key, host) => editableActionsRef.current.register(key, host),
+    onEdit: (idx, content, group) => editableActionsRef.current.onEdit(idx, content, group),
+    onFocus: key => editableActionsRef.current.onFocus(key),
+    onEnter: (idx, before, after) => editableActionsRef.current.onEnter(idx, before, after),
+    onBoundary: (idx, backward) => editableActionsRef.current.onBoundary(idx, backward),
+    onOpenFormula: (idx, token) => editableActionsRef.current.onOpenFormula(idx, token),
+    onAltClick: (idx, event) => editableActionsRef.current.onAltClick(idx, event)
+  }), []);
+
+  const protectedActionsRef = useRef<ProtectedHandlers>({
+    onEditCell: () => false, onCellPosition: () => {}, onCellSync: () => {}, onOpenCode: () => {}, onEditDetails: () => {}, onEditFormula: () => {}, onOpenIncluded: () => {}
+  });
+  protectedActionsRef.current = {
+    onEditCell: editTableCell,
+    onCellPosition: (idx, offset, activate) => {
+      setActive(idx); savedSelection.current = null; setSelectionExists(false);
+      onCursorLineChange?.(lineAt(offset)); onSourcePosition?.(offset, activate);
+    },
+    onCellSync: offset => {
+      const {line, column} = visualLineColumn(latest.current, offset);
+      onSyncToPdf?.(line, column);
+    },
+    onOpenCode: idx => {
+      const target = model.current.blocks[idx];
+      if (target) onOpenCode(lineAt(target.from));
+    },
+    onEditDetails: () => setDetailsOpen(true),
+    onEditFormula: idx => {
+      const target = model.current.blocks[idx];
+      if (target) openExistingFormula(target.from, target.to);
+    },
+    onOpenIncluded: target => onOpenProjectFile?.(target)
+  };
+  const protectedHandlers = useMemo<ProtectedHandlers>(() => ({
+    onEditCell: (idx, cell, replacement, row, discrete) => protectedActionsRef.current.onEditCell(idx, cell, replacement, row, discrete),
+    onCellPosition: (idx, offset, activate) => protectedActionsRef.current.onCellPosition(idx, offset, activate),
+    onCellSync: offset => protectedActionsRef.current.onCellSync(offset),
+    onOpenCode: idx => protectedActionsRef.current.onOpenCode(idx),
+    onEditDetails: () => protectedActionsRef.current.onEditDetails(),
+    onEditFormula: idx => protectedActionsRef.current.onEditFormula(idx),
+    onOpenIncluded: target => protectedActionsRef.current.onOpenIncluded(target)
+  }), []);
+
+  return <div ref={editorRoot} className="visual-editor" onKeyDown={handleKeyDown}
+    onCompositionStart={event => {
+      const host = compositionHost(event.target);
+      if (host) composingNodes.current.add(host);
+    }}
+    onCompositionEnd={event => {
+      const host = compositionHost(event.target);
+      composingNodes.current.delete(event.target);
+      if (host) {
+        composingNodes.current.delete(host);
+        if (host instanceof Node) {
+          for (const node of composingNodes.current) {
+            if (node instanceof Node && (host.contains(node) || node.contains(host))) {
+              composingNodes.current.delete(node);
+            }
+          }
+        }
+      }
+    }}>
     {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
     {readOnly ? <div className="visual-access-note"><LockKeyhole/><span>Reading only. Request Edit to make changes.</span></div> : null}
     {!documentModel.complete ? <div className="visual-access-note"><Braces/><span>Document setup is incomplete. Finish it in Code mode to add content.</span><button type="button" onClick={() => onOpenCode(1)}>Open Code<ArrowUpRight/></button></div> : null}
@@ -957,22 +1477,23 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       <VisualDocumentCanvas label={`Visual editor for ${path}`} layout={layout}
         trailing={documentModel.blocks.length && !readOnly && documentModel.complete ? <button className="visual-add-block" type="button" onClick={() => addParagraph(true)}><Plus/>Add a paragraph</button> : null}>
         {documentModel.blocks.length ? documentModel.blocks.map((block, index) => {
+          const rowHidden = hiddenRows.has(index);
+          const blockSource = block.kind === 'protected'
+            ? value.slice(block.from, block.to)
+            : value.slice(block.contentFrom, blockContentEnd(value, block));
+          const headingNumber = block.kind === 'heading' ? headingNumbers.get(block.from) : undefined;
+          const sectionKey = sectionKeys.get(index);
+          const sectionCollapsed = collapsedSections.has(index);
           const blockMedia: MediaProps = {
-            media, mediaEnabled: mediaEnabled && !hiddenRows.has(index), mediaSourcePath: mediaSourceAt?.(block.from) ?? path
+            media, mediaEnabled: mediaEnabled && !rowHidden, mediaSourcePath: mediaSourceAt?.(block.from) ?? path
           };
-          const listNumber = block.kind === 'item' ? documentModel.blocks.slice(0, index + 1).filter(item => item.listFrom === block.listFrom && item.kind === 'item').length : 0;
+          const listNumber = listNumbers[index] ?? 0;
           const blockReadOnly = !canChangeBlock(block);
           const draggable = !blockReadOnly && documentModel.complete && canMoveVisualBlock(block);
-          const headingKey = headingKeys.get(index);
-          const headingNumber = block.kind === 'heading' ? headingNumbers.get(block.from) : undefined;
-          const section = sections.get(index);
-          const canFold = headingKey !== undefined && section !== undefined && documentModel.blocks.slice(index + 1, section.endIndex)
-            .some(child => !isHiddenMetadata(child));
-          const collapsed = collapsedSections.has(index);
           const included = block.includedPath && projectFiles && onOpenProjectFile ? resolveVisualInclude(block.includedPath, path, file => projectFiles.includes(file)) : undefined;
           const marker = drag?.snapshot === value && dropMarker?.index === index ? ` visual-drop-${dropMarker.side}` : '';
           return <div key={index} ref={element => {if (element) rows.current.set(index, element); else rows.current.delete(index);}}
-            hidden={hiddenRows.has(index)}
+            hidden={rowHidden}
             className={`visual-block visual-block-${block.kind}${active === index || blockMenu?.index === index ? ' is-active' : ''}${highlightedIndex === index ? ' visual-synctex-highlight' : ''}${block.container ? ` visual-container-${block.container}` : ''}${drag?.snapshot === value && drag.index === index ? ' visual-dragging' : ''}${marker}`}
             onContextMenu={event => openBlockMenu(index, block, event)}
             onPointerDown={event => {
@@ -1013,42 +1534,34 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
                 const move = planBlockMove(index);
                 if (!move) return;
                 const up = event.key === 'ArrowUp';
-                const targets = move.drops.filter(drop => !hiddenRows.has(drop.index) || drop.sectionIndex !== undefined)
-                  .filter(drop => drop.sectionIndex !== undefined || drop.side !== 'after' || !collapsedSections.has(drop.index));
+                const targets = move.drops.filter(drop => drop.sectionIndex !== undefined ||
+                  (!hiddenRows.has(drop.index) && (drop.side !== 'after' || !collapsedSections.has(drop.index))));
                 const target = up ? targets.filter(drop => drop.offset < move.range.from).at(-1) : targets.find(drop => drop.offset > move.range.to);
                 if (target) commitMove(value, move, target);
               }}><GripVertical aria-hidden="true"/></button>}
             {block.container === 'abstract' && documentModel.blocks[index - 1]?.container !== 'abstract' ? <div className="visual-container-label">Abstract</div> : null}
-            {block.kind === 'protected' ? <ProtectedBlock {...blockMedia} block={block} source={value.slice(block.from, block.to)} title={title}
-              readOnly={blockReadOnly} onEditCell={(cell, replacement, row) => editTableCell(block, index, cell, replacement, row)}
-              onCellPosition={(offset, activate) => {
-                setActive(index); savedSelection.current = null; setSelectionExists(false);
-                onCursorLineChange?.(lineAt(offset)); onSourcePosition?.(offset, activate);
-              }} onCellSync={onSyncToPdf && (offset => onSyncToPdf(lineAt(offset)))}
-              onOpenCode={() => onOpenCode(lineAt(block.from))}
-              onEditDetails={blockReadOnly ? undefined : () => setDetailsOpen(true)}
-              onEditFormula={!blockReadOnly && documentModel.complete ? () => openExistingFormula(block.from, block.to) : undefined}
-              onOpenIncluded={included ? () => onOpenProjectFile?.(included) : undefined}/> : <>
-              {canFold && <button className="visual-section-toggle" type="button" aria-expanded={!collapsed}
-                aria-label={collapsed ? 'Expand section' : 'Collapse section'} title={collapsed ? 'Expand section' : 'Collapse section'}
-                onClick={() => {
-                  setExpanded(current => {
+            {block.kind === 'protected' ? <ProtectedBlock {...blockMedia} index={index} label={block.label} from={block.from} caption={block.caption} includedPath={block.includedPath}
+              source={blockSource} title={title} readOnly={blockReadOnly} hidden={rowHidden}
+              hasCellSync={Boolean(onSyncToPdf)} canEditDetails={canEditDetails} canEditFormula={!blockReadOnly && documentModel.complete}
+              included={included} handlers={protectedHandlers}/> : <>
+              {block.kind === 'item' ? <span className="visual-list-marker" aria-hidden="true">{block.list === 'enumerate' ? `${listNumber}.` : '•'}</span> : null}
+              {headingNumber && <span className="visual-heading-number" data-heading-weight={headingFontWeight(blockSource)} aria-hidden="true">{headingNumber}</span>}
+              {sectionKey !== undefined && <button className="visual-section-toggle" type="button" aria-expanded={!sectionCollapsed}
+                aria-label={sectionCollapsed ? 'Expand section' : 'Collapse section'} title={sectionCollapsed ? 'Expand section' : 'Collapse section'}
+                onPointerDown={event => event.stopPropagation()} onClick={event => {
+                  event.stopPropagation();
+                  setCollapsedKeys(current => {
                     const next = new Set(current);
-                    if (next.has(headingKey)) next.delete(headingKey); else next.add(headingKey);
+                    if (sectionCollapsed) next.delete(sectionKey); else next.add(sectionKey);
                     return next;
                   });
-                  if (!collapsed && active !== null && index < active && active < section.endIndex) {
+                  if (!sectionCollapsed && active !== null && index < active && active < sections.get(index)!.endIndex) {
                     savedSelection.current = null;
                     setSelectionExists(false);
                     setActive(index);
                   }
                 }}><ChevronRight aria-hidden="true"/></button>}
-              {block.kind === 'item' ? <span className="visual-list-marker" aria-hidden="true">{block.list === 'enumerate' ? `${listNumber}.` : '•'}</span> : null}
-              {headingNumber && <span className="visual-heading-number" aria-hidden="true">{headingNumber}</span>}
-              <EditableBlock {...blockMedia} source={value.slice(block.contentFrom, block.contentTo)} index={index} block={block} headingNumber={headingNumber} readOnly={blockReadOnly}
-                register={(key, host) => {if (host) hosts.current.set(key, host); else hosts.current.delete(key);}}
-                onEdit={edit} onFocus={key => {setActive(key); savedSelection.current = null; onCursorLineChange?.(lineAt(block.contentFrom)); onSourcePosition?.(block.contentFrom, false);}} onEnter={splitBlock} onBoundary={joinBlocks}
-                onOpenFormula={openInlineFormula} onAltClick={handleAltClick}/>
+              <EditableBlock {...blockMedia} source={blockSource} index={index} kind={block.kind} command={block.command} headingNumber={headingNumber} readOnly={blockReadOnly} hidden={rowHidden} handlers={editableHandlers}/>
             </>}
           </div>;
         }) : <div className="visual-empty"><FilePenIllustration/><h2>A blank page, ready for your ideas</h2><p>Write naturally. Visual mode takes care of the LaTeX.</p><button className="button button-primary" type="button" disabled={readOnly || !documentModel.complete} onClick={() => addParagraph()}><Plus/>Start writing</button></div>}
@@ -1058,33 +1571,55 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
     {formulaTarget && <FormulaDialog initial={'formula' in formulaTarget ? formulaTarget.formula.expression : undefined}
       placements={'inlineAt' in formulaTarget ? {inline: formulaTarget.inlineAt === null ? null : formulaTarget.afterSelection ? 'Inline after selection' : 'Inline at cursor', display: formulaTarget.displayAt !== null} : undefined}
       disabled={formulaDisabled} onApply={applyFormula} onClose={closeFormula}/>}
-    {blockMenu && !readOnly && blockMenu.snapshot === value && createPortal(
+    {blockMenu && blockMenu.snapshot === value && blockMenu.sourcePath === sourcePath && createPortal(
       <div ref={menuRef} className="visual-context-menu" role="menu" aria-label="Block actions" style={{left: blockMenu.x, top: blockMenu.y}}
         onContextMenu={event => event.preventDefault()} onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const items = [...event.currentTarget.querySelectorAll('button')];
+            const current = items.findIndex(item => item === document.activeElement);
+            const direction = event.key === 'ArrowDown' ? 1 : -1;
+            items[(current + direction + items.length) % items.length]?.focus({preventScroll: true});
+            return;
+          }
           if (event.key !== 'Escape' && event.key !== 'Tab') return;
           event.preventDefault();
           event.stopPropagation();
           setBlockMenu(null);
           blockMenu.returnFocus?.focus({preventScroll: true});
         }}>
-        <button className="context-danger" type="button" role="menuitem" onClick={deleteBlockFromMenu}><Trash2 aria-hidden="true"/>{blockMenu.action}</button>
+        {blockMenu.pdfOffset !== null && <button type="button" role="menuitem" onClick={jumpToPdfFromMenu}><ArrowUpRight aria-hidden="true"/>Go to PDF</button>}
+        {blockMenu.deletion && !readOnly && <button className="context-danger" type="button" role="menuitem" onClick={deleteBlockFromMenu}><Trash2 aria-hidden="true"/>{blockMenu.deletion.label}</button>}
       </div>, document.body)}
     <div className="visual-footer"><span>{wordCount} {wordCount === 1 ? 'word' : 'words'}</span><span>Final layout in PDF</span></div>
   </div>;
 });
 
+interface ProtectedHandlers {
+  onEditCell(index: number, cell: TableCell, replacement: string, row: number, discrete?: boolean): boolean;
+  onCellPosition(index: number, offset: number, activate: boolean): void;
+  onCellSync(offset: number): void;
+  onOpenCode(index: number): void;
+  onEditDetails(): void;
+  onEditFormula(index: number): void;
+  onOpenIncluded(path: string): void;
+}
+
 interface ProtectedProps extends MediaProps {
-  block: VisualBlock;
+  index: number;
+  label?: string | undefined;
+  from: number;
+  caption?: string | undefined;
+  includedPath?: string | undefined;
   source: string;
   title: string | null;
   readOnly: boolean;
-  onEditCell(cell: TableCell, replacement: string, row: number): boolean;
-  onCellPosition(offset: number, activate: boolean): void;
-  onCellSync?: ((offset: number) => void) | undefined;
-  onOpenCode(): void;
-  onEditDetails?: (() => void) | undefined;
-  onEditFormula?: (() => void) | undefined;
-  onOpenIncluded?: (() => void) | undefined;
+  hidden: boolean;
+  hasCellSync: boolean;
+  canEditDetails: boolean;
+  canEditFormula: boolean;
+  included?: string | undefined;
+  handlers: ProtectedHandlers;
 }
 
 const fallbackBlocks = new Map<string, {icon: LucideIcon; label?: string; detail?: string}>([
@@ -1099,50 +1634,55 @@ const fallbackBlocks = new Map<string, {icon: LucideIcon; label?: string; detail
   ['Diagram', {icon: Waypoints, label: 'TikZ diagram'}]
 ]);
 
-function ProtectedBlock({block, source, title, readOnly, onEditCell, onCellPosition, onCellSync, onOpenCode, onEditDetails, onEditFormula, onOpenIncluded, media, mediaEnabled, mediaSourcePath}: ProtectedProps) {
-  const math = block.label === 'Equation' || block.label === 'Equations';
+const ProtectedBlock = memo(function ProtectedBlock({index, label: blockLabel, from, caption, includedPath, source, title, readOnly, hidden, hasCellSync, canEditDetails, canEditFormula, included, handlers, media, mediaEnabled, mediaSourcePath}: ProtectedProps) {
+  const math = !hidden && (blockLabel === 'Equation' || blockLabel === 'Equations');
   const editableMath = useMemo(() => math && editableFormula(source), [math, source]);
-  const table = useMemo(() => block.label === 'Table' ? parseVisualTable(source) : null, [block.label, source]);
-  const images = useMemo(() => media && ['Image', 'Figure', 'Diagram'].includes(block.label ?? '') ? parseVisualMedia(source) : [], [block.label, media, source]);
+  const table = useMemo(() => !hidden && blockLabel === 'Table' ? parseVisualTable(source) : null, [hidden, blockLabel, source]);
+  const images = useMemo(() => !hidden && media && ['Image', 'Figure', 'Diagram'].includes(blockLabel ?? '') ? parseVisualMedia(source) : [], [hidden, blockLabel, media, source]);
+  const onOpenCode = () => handlers.onOpenCode(index);
   if (media && images.length) return <div className="visual-protected-wrap">
     <figure className="visual-media" data-single-preview={images.length === 1 || undefined}>
-      {images.map((item, index) => <VisualMediaPreview key={index} item={item}
-        context={media} enabled={mediaEnabled} sourcePath={mediaSourcePath} onOpenCode={images.length === 1 ? onOpenCode : undefined}/>)}
-      {block.caption && <figcaption>{block.caption}</figcaption>}
+      {images.map((item, itemIndex) => <VisualMediaPreview key={itemIndex} item={item}
+        context={media} enabled={mediaEnabled} sourcePath={mediaSourcePath}
+        onOpenCode={images.length === 1 ? onOpenCode : undefined}
+        onActivate={onOpenCode}/>)}
+      {caption && <figcaption>{caption}</figcaption>}
     </figure>
     <div className="visual-table-actions"><VisualCodeAction onClick={onOpenCode}/></div>
   </div>;
   if (table) return <div className="visual-protected-wrap">
-    <VisualTable model={table} source={source} sourceOffset={block.from} caption={block.caption} readOnly={readOnly}
-      onEdit={onEditCell} onSourcePosition={onCellPosition} onSyncToPdf={onCellSync}/>
+    <VisualTable model={table} source={source} sourceOffset={from} caption={caption} readOnly={readOnly}
+      onEdit={(cell, replacement, row, discrete) => handlers.onEditCell(index, cell, replacement, row, discrete)}
+      onSourcePosition={(offset, activate) => handlers.onCellPosition(index, offset, activate)}
+      onSyncToPdf={hasCellSync ? handlers.onCellSync : undefined}/>
     <div className="visual-table-actions"><VisualCodeAction onClick={onOpenCode}/></div>
   </div>;
-  const documentHeading = block.label === 'Document title' && title;
-  if (documentHeading) return <div className="visual-protected-wrap">
-    <div className="visual-document-title">{documentHeading.split('\n').map((line, index) => <span key={index}>{line}</span>)}</div>
+  if (!hidden && blockLabel === 'Document title') return <div className="visual-protected-wrap">
+    {title && <div className="visual-document-title">{title.split('\n').map((line, lineIndex) => <span key={lineIndex}>{line}</span>)}</div>}
     <div className="visual-protected-block">
-      <div className="visual-protected-copy"><strong>{block.label}</strong></div>
-      {onEditDetails && <button type="button" className="visual-code-action" onClick={onEditDetails}>Edit details</button>}
+      <div className="visual-protected-copy"><strong>{blockLabel}</strong></div>
+      {canEditDetails && <button type="button" className="visual-code-action" onClick={handlers.onEditDetails}>Edit details</button>}
       <VisualCodeAction onClick={onOpenCode}/>
     </div>
   </div>;
-  const fallback = fallbackBlocks.get(block.label ?? '');
-  const label = fallback?.label ?? block.label ?? 'LaTeX block';
+  const fallback = fallbackBlocks.get(blockLabel ?? '');
+  const label = fallback?.label ?? blockLabel ?? 'LaTeX block';
   return <div className="visual-protected-wrap">
-    {math && <MathPreview source={source} onEdit={editableMath ? onEditFormula : undefined}/>}
+    {math && <MathPreview source={source} onEdit={editableMath && canEditFormula ? () => handlers.onEditFormula(index) : undefined}/>}
     <VisualFallback icon={fallback?.icon ?? FileCode2}
-      label={block.includedPath ?? (block.caption ? label + ' · ' + block.caption : label)} detail={fallback?.detail}>
-      {onOpenIncluded && <button type="button" className="visual-code-action" onClick={onOpenIncluded}>Open file<ArrowUpRight aria-hidden="true"/></button>}
+      label={includedPath ?? (caption ? label + ' · ' + caption : label)} detail={fallback?.detail}
+      onClick={onOpenCode}>
+      {included && <button type="button" className="visual-code-action" onClick={() => handlers.onOpenIncluded(included)}>Open file<ArrowUpRight aria-hidden="true"/></button>}
       <VisualCodeAction onClick={onOpenCode}/>
     </VisualFallback>
   </div>;
-}
+});
 
 function MathPreview({source, onEdit}: {source: string; onEdit?: (() => void) | undefined}) {
   const host = useRef<HTMLSpanElement>(null);
   const [rendered, setRendered] = useState(false);
   const editable = Boolean(onEdit);
-  useEffect(() => {if (host.current) setRendered(renderMath(host.current, source, true));}, [source, editable]);
+  useLayoutEffect(() => {if (host.current) setRendered(renderMath(host.current, source, true));}, [source, editable]);
   return <div className="visual-display-math" hidden={!rendered}>
     {editable ? <button type="button" className="visual-edit-formula" aria-label="Edit formula" title="Edit formula" onClick={onEdit}><span ref={host}/></button>
       : <span ref={host}/>}

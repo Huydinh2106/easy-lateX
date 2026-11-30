@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { AlertCircle, CheckCircle2, LoaderCircle } from 'lucide-react';
 import type { AccountState } from '@easy-latex/shared-types';
-import { errorMessage } from '../collaboration/utils';
+import { errorMessage } from './errorMessage';
 
 interface Props { state: AccountState; onChanged(state: AccountState): void; }
 type Mode = 'signin' | 'signup' | 'reset' | 'recovery';
@@ -9,7 +9,7 @@ type Mode = 'signin' | 'signup' | 'reset' | 'recovery';
 export function AccountPanel({state,onChanged}: Props) {
   const [mode,setMode] = useState<Mode>(state.recovery ? 'recovery' : state.recoveryPending ? 'reset' : 'signin');
   const [waiting,setWaiting] = useState(Boolean(state.recoveryPending));
-  const [pending,setPending] = useState<Mode | 'server' | null>(null);
+  const [pending,setPending] = useState<Mode | 'server' | 'google' | null>(null);
   const [error,setError] = useState('');
   const [message,setMessage] = useState(state.message ?? '');
   const [email,setEmail] = useState('');
@@ -65,12 +65,21 @@ export function AccountPanel({state,onChanged}: Props) {
       onChanged(next);
     }).catch(e => setError(errorMessage(e))).finally(() => setPending(null));
   };
+  const continueWithGoogle = () => {
+    setPending('google'); setError(''); setMessage('');
+    void window.desktop.auth.signInWithGoogle().then(next => {
+      setPassword(''); setConfirmation(''); onChanged(next);
+    }).catch(e => {
+      const text = errorMessage(e);
+      if (!text.endsWith('Sign-in cancelled')) setError(text);
+    }).finally(() => setPending(null));
+  };
   const connection = <div className="account-connection">
     <form onSubmit={event => {
       event.preventDefault(); setPending('server'); setError(''); setMessage('');
       void window.desktop.auth.configure(server.trim()).then(onChanged).catch(e => setError(errorMessage(e))).finally(() => setPending(null));
     }}>
-      <label htmlFor={`${fieldId}-server`}>Collaboration server</label>
+      <label htmlFor={`${fieldId}-server`}>Server URL</label>
       <input id={`${fieldId}-server`} type="url" required value={server} placeholder="https://your-server.example" autoComplete="url" spellCheck={false}
         disabled={busy} onChange={event => setServer(event.target.value)}/>
       <button className="button button-secondary" disabled={busy || !server.trim()}>{pending === 'server' ? <LoaderCircle className="account-spinner" aria-hidden="true"/> : null}{pending === 'server' ? 'Saving…' : 'Save server'}</button>
@@ -106,10 +115,20 @@ export function AccountPanel({state,onChanged}: Props) {
           <input id={`${fieldId}-confirmation`} name="confirmation" type="password" required minLength={8} maxLength={1024} autoComplete="new-password" value={confirmation} disabled={busy} onChange={event => setConfirmation(event.target.value)}/>
         </label> : null}
         <button className="button button-primary account-continue" disabled={busy}>
-          {busy ? <LoaderCircle className="account-spinner" aria-hidden="true"/> : null}
+          {busy && pending !== 'google' ? <LoaderCircle className="account-spinner" aria-hidden="true"/> : null}
           <span>{pending === 'signin' ? 'Signing in…' : pending === 'signup' ? 'Creating account…' : pending === 'reset' ? 'Sending link…' : pending === 'recovery' ? 'Saving password…' : mode === 'recovery' ? 'Save new password' : mode === 'signup' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in'}</span>
         </button>
       </form>}
+      {!waiting && state.googleEnabled && (mode === 'signin' || mode === 'signup') ? <div className="account-google">
+        <button className="button button-secondary account-continue" type="button" disabled={busy} onClick={continueWithGoogle}>
+          {pending === 'google' ? <LoaderCircle className="account-spinner" aria-hidden="true"/> : null}
+          {pending === 'google' ? 'Waiting for Google…' : 'Continue with Google'}
+        </button>
+        {pending === 'google' ? <div className="account-browser-wait">
+          <p role="status">Complete sign-in in your browser, then return to Easy LaTeX.</p>
+          <button className="account-text-button" type="button" onClick={() => {void window.desktop.auth.cancel().catch(e => setError(errorMessage(e)));}}>Cancel Google sign-in</button>
+        </div> : null}
+      </div> : null}
       <div className="account-links">
         {mode === 'signin' ? <><button type="button" disabled={busy} onClick={() => changeMode('signup')}>Create an account</button><button type="button" disabled={busy} onClick={() => changeMode('reset')}>Forgot password?</button></>
           : <button type="button" disabled={busy} onClick={() => changeMode('signin')}>Back to sign in</button>}

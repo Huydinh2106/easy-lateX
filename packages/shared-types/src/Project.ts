@@ -15,4 +15,18 @@ export interface RecentProject {
   name: string;
   workspacePath: string;
   available: boolean;
+  coverUrl?: string;
+  lastCompiledAt?: number;
+  hasCachedPdf?: boolean;
+}
+
+export interface SaveProjectCoverInput {
+  workspacePath?: string;
+  imageBytes: Uint8Array;
+  compiledAt?: number;
+}
+
+export interface CachedPdfCoverSource {
+  pdfUrl: string;
+  compiledAt: number;
 }

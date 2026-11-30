@@ -1,6 +1,8 @@
-import type { CompileEvent, CompileOptions, CompileResult, LatexEngine } from "@easy-latex/shared-types";
+import path from "node:path";
+import type { CachedCompileResult, CompileEvent, CompileOptions, CompileResult, LatexEngine } from "@easy-latex/shared-types";
 import type { ArtifactRegistry } from "./ArtifactRegistry";
 import type { CompilerBackend } from "./CompilerBackend";
+import type { PreviewCacheManager } from "./PreviewCacheManager";
 import type { FileManager } from "../filesystem/FileManager";
 import type { SettingsManager } from "../settings/SettingsManager";
 import type { SyncTeXManager } from "../synctex/SyncTeXManager";
@@ -10,6 +12,7 @@ type Listener = (event: CompileEvent) => void;
 
 export class CompileManager {
   private active: Promise<CompileResult> | null = null;
+  private lastResult: { workspacePath: string; result: CompileResult } | null = null;
   private readonly listeners = new Set<Listener>();
 
   constructor(
@@ -18,7 +21,8 @@ export class CompileManager {
     private readonly files: FileManager,
     private readonly settings: SettingsManager,
     private readonly artifacts: ArtifactRegistry,
-    private readonly synctex?: SyncTeXManager
+    private readonly synctex?: SyncTeXManager,
+    private readonly previewCache?: PreviewCacheManager
   ) {}
 
   build(options: CompileOptions = {}): Promise<CompileResult> {
@@ -30,6 +34,42 @@ export class CompileManager {
     };
     void task.then(clear, clear);
     return task;
+  }
+
+  async loadCached(): Promise<CachedCompileResult | null> {
+    if (!this.previewCache) return null;
+    const current = this.workspace.current();
+    if (!current) return null;
+    const cached = await this.previewCache.loadBuild(current.project.workspacePath);
+    if (!cached) return null;
+    const pdfUrl = await this.artifacts.registerPdf(cached.pdfPath, path.dirname(cached.pdfPath));
+    if (cached.synctexPath) {
+      await this.synctex?.registerArtifact(pdfUrl, cached.synctexPath, current.project.workspacePath).catch(() => undefined);
+    }
+    const cachedResult: CachedCompileResult = {
+      success: cached.success,
+      cancelled: false,
+      pdfUrl,
+      compiledAt: cached.compiledAt,
+      errors: cached.errors,
+      warnings: cached.warnings,
+      duration: cached.duration,
+      engine: cached.engine,
+      rootDocument: cached.rootDocument,
+      log: cached.log,
+      stale: cached.stale,
+      hasCover: cached.hasFreshCover
+    };
+    this.lastResult = { workspacePath: current.project.workspacePath, result: cachedResult };
+    return cachedResult;
+  }
+
+  getLastResult(): CompileResult | null {
+    const current = this.workspace.current();
+    if (!current || !this.lastResult || this.lastResult.workspacePath !== current.project.workspacePath) {
+      return null;
+    }
+    return structuredClone(this.lastResult.result);
   }
 
   async cancel(): Promise<boolean> {
@@ -60,16 +100,32 @@ export class CompileManager {
       engine,
       onOutput: () => this.emit({ phase: "running", message: "Compiling", elapsed: Math.round(performance.now() - started) })
     });
+    const compiledAt = Date.now();
     const pdfUrl = !output.cancelled && output.pdfPath ? await this.artifacts.registerPdf(output.pdfPath, outputDirectory) : undefined;
     if (pdfUrl && output.synctexPath) {
       // The working SyncTeX file is overwritten or removed by the next build.
       // Freeze it beside the displayed PDF before allowing another build.
       await this.synctex?.registerArtifact(pdfUrl, output.synctexPath, current.project.workspacePath).catch(() => undefined);
     }
+    if (!output.cancelled && output.pdfPath && this.previewCache) {
+      await this.previewCache.saveBuild({
+        workspacePath: current.project.workspacePath,
+        rootDocument,
+        engine,
+        pdfPath: output.pdfPath,
+        ...(output.synctexPath ? { synctexPath: output.synctexPath } : {}),
+        success: output.success,
+        duration: output.duration,
+        errors: output.errors,
+        warnings: output.warnings,
+        log: output.log,
+        compiledAt
+      }).catch(() => undefined);
+    }
     const result: CompileResult = {
       success: output.success,
       cancelled: output.cancelled,
-      ...(pdfUrl ? { pdfUrl } : {}),
+      ...(pdfUrl ? { pdfUrl, compiledAt } : {}),
       errors: output.errors,
       warnings: output.warnings,
       duration: output.duration,
@@ -77,6 +133,9 @@ export class CompileManager {
       rootDocument,
       log: output.log
     };
+    if (!output.cancelled) {
+      this.lastResult = { workspacePath: current.project.workspacePath, result };
+    }
     this.emit({
       phase: output.cancelled ? "cancelled" : output.success ? "success" : "failed",
       message: output.cancelled ? "Compilation cancelled" : output.success ? "PDF updated" : pdfUrl ? "PDF updated with errors" : "Compilation failed",

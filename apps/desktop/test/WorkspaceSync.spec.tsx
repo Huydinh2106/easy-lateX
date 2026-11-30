@@ -18,7 +18,7 @@ const api = {
   project: {current: vi.fn(), recent: vi.fn(), openRecent: vi.fn()},
   file: {list: vi.fn(), read: vi.fn(), onChanged: vi.fn()},
   settings: {all: vi.fn()}, git: {status: vi.fn()},
-  compiler: {build: vi.fn<DesktopApi['compiler']['build']>(), cancel: vi.fn(), onEvent: vi.fn()},
+  compiler: {build: vi.fn<DesktopApi['compiler']['build']>(), cached: vi.fn<DesktopApi['compiler']['cached']>(), cancel: vi.fn(), onEvent: vi.fn()},
   synctex: {forward: vi.fn<DesktopApi['synctex']['forward']>(), inverse: vi.fn<DesktopApi['synctex']['inverse']>()},
 };
 
@@ -30,7 +30,7 @@ beforeEach(() => {
   api.file.read.mockResolvedValue({path: 'main.tex', content: 'source', modifiedAt: 1, size: 6});
   api.file.onChanged.mockReturnValue(() => {}); api.compiler.onEvent.mockReturnValue(() => {});
   api.settings.all.mockResolvedValue(settings); api.git.status.mockResolvedValue({available: true, isRepository: false});
-  api.compiler.cancel.mockResolvedValue(true); api.compiler.build.mockResolvedValue(compiled());
+  api.compiler.cancel.mockResolvedValue(true); api.compiler.build.mockResolvedValue(compiled()); api.compiler.cached.mockResolvedValue(null);
   api.synctex.forward.mockResolvedValue({available: true, page: 2, x: 100, y: 190});
   window.desktop = api as unknown as DesktopApi;
 });
@@ -55,11 +55,12 @@ describe('Local PDF navigation identity', () => {
     await act(async () => { pending.resolve(compiled()); await building; });
   });
 
-  it('selects PDF when navigating from source with AI chat selected', async () => {
+  it('selects PDF when navigating from an included source with AI chat selected', async () => {
     const view = await start();
     await act(() => view.result.current.compile());
     act(() => view.result.current.setPreviewMode('ai'));
-    await act(() => view.result.current.syncToPdf(5));
+    await act(() => view.result.current.syncToPdf(5, 9, 'chapters/intro.tex'));
+    expect(api.synctex.forward).toHaveBeenCalledExactlyOnceWith({file: 'chapters/intro.tex', line: 5, column: 9, pdfUrl: firstUrl});
     expect(view.result.current.previewMode).toBe('pdf');
     expect(view.result.current.pdfJumpTarget).toMatchObject({page: 2, x: 100, y: 190});
   });
@@ -135,5 +136,20 @@ describe('Local PDF navigation identity', () => {
     await act(() => view.result.current.syncFromPdf({page: 2, x: 100, y: 190}));
     expect(api.synctex.inverse).toHaveBeenCalledWith({page: 2, x: 100, y: 190, pdfUrl: firstUrl});
     expect(view.result.current.jumpTarget).toMatchObject({path: 'main.tex', line: 7});
+  });
+
+  it('restores a cached PDF and switches to PDF preview when opening a previously compiled project', async () => {
+    api.compiler.cached.mockResolvedValueOnce({
+      ...compiled(firstUrl),
+      compiledAt: 123456,
+      stale: true,
+      hasCover: true
+    });
+    const view = await start();
+    await waitFor(() => expect(view.result.current.compileResult?.pdfUrl).toBe(firstUrl));
+    expect(view.result.current.previewMode).toBe('pdf');
+    expect(view.result.current.pdfOpen).toBe(true);
+    expect(view.result.current.pdfStale).toBe(true);
+    expect(api.compiler.build).not.toHaveBeenCalled();
   });
 });

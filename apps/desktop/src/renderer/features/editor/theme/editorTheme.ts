@@ -18,17 +18,17 @@ export const easyLatexEditorTheme = [
       color: "var(--color-text-primary)",
       backgroundColor: "var(--color-bg-surface)",
       fontFamily: "var(--font-mono)",
-      fontSize: "13px"
+      fontSize: "14px"
     },
     ".cm-scroller": { overflow: "auto", lineHeight: "1.65", fontFamily: "inherit" },
     ".cm-content": { padding: "16px 0 40px" },
     ".cm-line": { padding: "0 16px" },
     ".cm-gutters": {
       color: "var(--color-text-disabled)",
-      backgroundColor: "var(--color-bg-surface)",
-      borderRight: "1px solid var(--color-border-subtle)"
+      backgroundColor: "#fbfcfd",
+      borderRight: "none"
     },
-    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--color-bg-subtle)" },
+    ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "#f1f5f5" },
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": { backgroundColor: "var(--color-selection) !important" },
     ".cm-cursor": { borderLeftColor: "var(--color-accent)" },
     ".cm-tooltip": {

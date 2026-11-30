@@ -2,12 +2,15 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRef, useState } from 'react';
+import { createRef, useRef, useState } from 'react';
 import { VisualEditor, type VisualEditorHandle } from '../src/renderer/features/editor/visual/VisualEditor';
-import { DocumentEditor } from '../src/renderer/features/editor/DocumentEditor';
-import type { LatexEditorHandle } from '../src/renderer/features/editor/LatexEditor';
+import { DocumentEditor, type DocumentEditorHandle } from '../src/renderer/features/editor/DocumentEditor';
+import { FileOutline } from '../src/renderer/features/project/FileOutline';
+import { useDocumentOutline } from '../src/renderer/hooks/useDocumentOutline';
 import { readArticleLayout } from '../src/renderer/features/editor/visual/articleLayout';
 import { inlineSourceOffset, renderInline, serializeInline } from '../src/renderer/features/editor/visual/inlineDom';
+import { isVisualFormula } from '../src/renderer/features/editor/visual/mathPreview';
+import { parseVisualDocument } from '@easy-latex/latex';
 
 // JSDOM does not implement the range measurement CodeMirror uses when switching modes.
 Object.defineProperty(Range.prototype, 'getClientRects', {configurable: true, value: () => []});
@@ -39,12 +42,6 @@ function Harness({initial = source, readOnly = false}: {initial?: string; readOn
 afterEach(() => {cleanup(); vi.clearAllMocks();});
 function typeText(host: HTMLElement, text: string) {fireEvent.focus(host); host.textContent = text; fireEvent.input(host);}
 function selectText(host: HTMLElement) {const range = document.createRange(); range.selectNodeContents(host); const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range); void act(() => document.dispatchEvent(new Event('selectionchange')));}
-function expandSection(title = 'Introduction') {
-  const heading = screen.getAllByRole('textbox', {name: /^Heading /}).find(element => element.textContent === title);
-  expect(heading).toBeDefined();
-  fireEvent.click(within(heading!.closest<HTMLElement>('.visual-block-heading')!).getByRole('button', {name: 'Expand section'}));
-}
-
 async function enterFormula(dialog: HTMLElement, value: string) {
   const field = await waitFor(() => {
     const input = dialog.querySelector<HTMLElement & {value: string}>('math-field');
@@ -58,8 +55,9 @@ async function enterFormula(dialog: HTMLElement, value: string) {
 
 describe('Visual mode source safety and editing', () => {
   it('shows formatting actions and the mode switch in the Visual header, with the filename in Code mode', () => {
-    render(<DocumentEditor value={source} path="main.tex" diagnostics={[]} visualRoot="main.tex"
-      visualSources={new Map([['main.tex', source]])} onChange={vi.fn()} onSave={save}/>);
+    const titledSource = source.replace('\\begin{document}', '\\title{Example}\n\\begin{document}\n\\maketitle');
+    render(<DocumentEditor value={titledSource} path="main.tex" diagnostics={[]} visualRoot="main.tex"
+      visualSources={new Map([['main.tex', titledSource]])} onChange={vi.fn()} onSave={save}/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
     const header = within(toggle.closest<HTMLElement>('.document-mode-bar')!);
     expect(header.queryByRole('toolbar')).not.toBeInTheDocument();
@@ -67,7 +65,14 @@ describe('Visual mode source safety and editing', () => {
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
     expect(header.queryByText('Document')).not.toBeInTheDocument();
-    expect(within(header.getByRole('toolbar', {name: 'Document formatting'})).getByRole('button', {name: 'Formula'})).toBeVisible();
+    const toolbar = within(header.getByRole('toolbar', {name: 'Document formatting'}));
+    for (const name of ['Undo', 'Redo', 'Bold', 'Italic', 'Underline', 'Bulleted list', 'Numbered list', 'Formula']) {
+      expect(toolbar.getByRole('button', {name})).toBeVisible();
+    }
+    expect(toolbar.getByRole('combobox', {name: 'Text style'})).toBeVisible();
+    expect(toolbar.queryByLabelText('More formatting')).not.toBeInTheDocument();
+    expect(toolbar.queryByRole('button', {name: /^(Text|Document details)$/})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Edit details'})).toBeVisible();
 
     fireEvent.click(toggle);
     expect(toggle).not.toBeChecked();
@@ -80,21 +85,18 @@ describe('Visual mode source safety and editing', () => {
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
-    expandSection();
     fireEvent.focus(screen.getByRole('textbox', {name: 'Paragraph 2'}));
     fireEvent.click(toggle); fireEvent.click(toggle);
     expect(change).not.toHaveBeenCalled();
   });
   it('edits only the selected paragraph and escapes typed LaTeX characters', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     typeText(host, 'Tiếng Việt: 100% & $5.');
     expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace('Second paragraph.', 'Tiếng Việt: 100\\% \\& \\$5.'));
   });
   it('retains opaque inline math, citations and original formatting after adjacent text changes', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 2'});
     fireEvent.focus(host);
     host.append(document.createTextNode(' New & safe.')); fireEvent.input(host);
@@ -102,7 +104,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('deduplicates synchronous browser input notifications for the same change', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     void act(() => {
       host.textContent = 'A much longer paragraph.';
@@ -113,7 +114,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('waits for Vietnamese IME composition to finish before updating the buffer', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.compositionStart(host); host.textContent = 'Tiếng Việt'; fireEvent.input(host);
     expect(screen.getByLabelText('Buffer')).toHaveValue(source);
@@ -122,7 +122,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('supports undo/redo and save shortcuts from the visual editor', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     typeText(host, 'Changed');
     fireEvent.keyDown(host, {key: 'z', ctrlKey: true}); expect(screen.getByLabelText('Buffer')).toHaveValue(source);
@@ -131,7 +130,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('formats selected text and converts a paragraph to a heading and a list', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'}); fireEvent.focus(host); selectText(host);
     fireEvent.click(screen.getByRole('button', {name: 'Bold'}));
     expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace('Second paragraph.', '\\textbf{Second paragraph.}'));
@@ -142,7 +140,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('commits native browser formatting only once when execCommand emits an input event', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'}); fireEvent.focus(host); selectText(host);
     Object.defineProperty(document, 'execCommand', {configurable: true, value: () => {
       const mark = document.createElement('b'); mark.textContent = host.textContent;
@@ -154,7 +151,6 @@ describe('Visual mode source safety and editing', () => {
   });
   it('keeps a cleared paragraph ready for new text', () => {
     render(<Harness/>);
-    expandSection();
     typeText(screen.getByRole('textbox', {name: 'Paragraph 3'}), '');
     const empty = screen.getByRole('textbox', {name: 'Paragraph 3'});
     expect(empty).toBeEmptyDOMElement(); typeText(empty, 'Replacement');
@@ -163,7 +159,7 @@ describe('Visual mode source safety and editing', () => {
   it('edits title metadata without rewriting document setup or escaping unchanged formatting', () => {
     const text = '\\documentclass{article}\n\\title{Old \\textbf{title}}\n\\author{A Name}\n\\begin{document}\n\\maketitle\nBody.\n\\end{document}';
     render(<Harness initial={text}/>);
-    fireEvent.click(screen.getByRole('button', {name: 'Document details'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Edit details'}));
     fireEvent.change(screen.getByLabelText('Author'), {target: {value: 'Huy & team'}});
     fireEvent.click(screen.getByRole('button', {name: 'Apply changes'}));
     expect(screen.getByLabelText('Buffer')).toHaveValue(text.replace('A Name', 'Huy \\& team'));
@@ -172,19 +168,18 @@ describe('Visual mode source safety and editing', () => {
     function Editor() {const [value, setValue] = useState(source); return <DocumentEditor value={value} path="main.tex" diagnostics={[]} onChange={setValue} onSave={save}/>;}
     render(<Editor/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'}); fireEvent.click(toggle);
-    expandSection();
     typeText(screen.getByRole('textbox', {name: 'Paragraph 3'}), 'Changed');
     fireEvent.click(toggle); fireEvent.click(toggle);
     fireEvent.click(screen.getByRole('button', {name: 'Undo'}));
     expect(screen.getByRole('textbox', {name: 'Paragraph 3'})).toHaveTextContent('Second paragraph.');
   });
-  it('moves a collapsed section by its handle and undoes the exact change', () => {
+  it('moves a section with its nested content and undoes the exact change', () => {
     const first = '\\section{First}\nFirst text.\n\n\\subsection{Nested}\nNested text.';
     const second = '\\section{Second}\nSecond text.';
     const {container} = render(<Harness initial={`${first}\n\n${second}`}/>);
     const numbering = () => [...container.querySelectorAll('.visual-heading-number')].map(node => node.textContent);
     expect(numbering()).toEqual(['1', '1.1', '2']);
-    expect(screen.queryByRole('textbox', {name: 'Paragraph 2'})).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', {name: 'Paragraph 2'})).toBeVisible();
     fireEvent.keyDown(screen.getByRole('button', {name: 'Move section 1'}), {key: 'ArrowDown'});
     expect(screen.getByLabelText('Buffer')).toHaveValue(`${second}\n\n${first}`);
     expect(numbering()).toEqual(['1', '2', '2.1']);
@@ -192,7 +187,7 @@ describe('Visual mode source safety and editing', () => {
     expect(screen.getByLabelText('Buffer')).toHaveValue(`${first}\n\n${second}`);
     expect(numbering()).toEqual(['1', '1.1', '2']);
   });
-  it('starts sections collapsed and expands content in place between adjacent headings', () => {
+  it('opens sections by default and lets readers collapse them on the same canvas', () => {
     const initial = String.raw`\documentclass{article}
 \begin{document}
 \section{First}
@@ -210,34 +205,42 @@ Closing text.
     render(<VisualEditor ref={editor} value={initial} path="main.tex" layout={readArticleLayout(initial)}
       onChange={change} onSave={save} onOpenCode={code}/>);
     const article = screen.getByRole('article');
-    const first = screen.getByRole('textbox', {name: 'Heading 1'}).closest<HTMLElement>('.visual-block')!;
-    const second = screen.getByRole('textbox', {name: 'Heading 6'}).closest<HTMLElement>('.visual-block')!;
-    const toggle = within(first).getByRole('button', {name: 'Expand section'});
-    expect(first.parentElement).toBe(article);
-    expect(second.parentElement).toBe(article);
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getAllByRole('button', {name: 'Expand section'})).toHaveLength(2);
-    expect(screen.queryByRole('textbox', {name: 'Paragraph 2'})).not.toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('textbox', {name: 'Paragraph 2'})).toHaveTextContent('Opening text.');
-    expect(screen.getByRole('textbox', {name: 'Heading 3'})).toBeVisible();
-    expect(screen.queryByRole('textbox', {name: 'Paragraph 4'})).not.toBeInTheDocument();
-    expect(within(second).getByRole('button', {name: 'Expand section'})).toBeVisible();
+    const fields = within(article).getAllByRole('textbox');
+    expect(fields.map(field => field.textContent)).toEqual(['First', 'Opening text.', 'Nested', 'Nested text.', 'Second', 'Closing text.', 'Empty']);
+    expect(fields.every(field => field.closest('.visual-block')?.parentElement === article)).toBe(true);
+    expect([...article.querySelectorAll('.visual-heading-number')].map(number => number.textContent)).toEqual(['1', '1.1', '2', '3']);
     expect(screen.getByText('Page break')).not.toBeVisible();
-    fireEvent.click(toggle);
-    expect(screen.queryByRole('textbox', {name: 'Heading 3'})).not.toBeInTheDocument();
-    expect(screen.getByRole('textbox', {name: 'Heading 6'})).toBeVisible();
+
+    const first = within(fields[0]!.closest<HTMLElement>('.visual-block')!);
+    const nested = within(fields[2]!.closest<HTMLElement>('.visual-block')!);
+    const empty = within(fields[6]!.closest<HTMLElement>('.visual-block')!);
+    const firstToggle = first.getByRole('button', {name: 'Collapse section'});
+    const nestedToggle = nested.getByRole('button', {name: 'Collapse section'});
+    expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(empty.queryByRole('button', {name: 'Collapse section'})).not.toBeInTheDocument();
+
+    fireEvent.click(nestedToggle);
+    fireEvent.click(firstToggle);
+    expect(first.getByRole('button', {name: 'Expand section'})).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('textbox', {name: 'Paragraph 2'})).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', {name: 'Paragraph 7'})).toHaveTextContent('Closing text.');
+
+    fireEvent.click(firstToggle);
+    expect(screen.getByRole('textbox', {name: 'Paragraph 2'})).toBeVisible();
+    expect(nestedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('textbox', {name: 'Paragraph 4'})).not.toBeInTheDocument();
+    fireEvent.click(firstToggle);
+
     act(() => editor.current?.jumpTo(6));
-    expect(screen.getByRole('textbox', {name: 'Paragraph 4'})).toHaveTextContent('Nested text.');
-    expect(within(second).getByRole('button', {name: 'Expand section'})).toHaveAttribute('aria-expanded', 'false');
+    expect(firstToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(nestedToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('textbox', {name: 'Paragraph 4'}).closest('.visual-block')).toHaveClass('visual-synctex-highlight');
     expect(change).not.toHaveBeenCalled();
   });
-  it('keeps the current section expanded while renaming it', () => {
+  it('keeps a heading numbered and its body visible while renaming it', () => {
     render(<Harness initial={'\\section{First}\nBody.\n\\section{Second}\nOther body.'}/>);
-    fireEvent.click(screen.getAllByRole('button', {name: 'Expand section'})[0]!);
     typeText(screen.getByRole('textbox', {name: 'Heading 1'}), 'Renamed');
-    expect(screen.getByRole('button', {name: 'Collapse section'})).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('textbox', {name: 'Heading 1'})).toHaveAttribute('aria-description', 'Heading number 1');
     expect(screen.getByRole('textbox', {name: 'Paragraph 2'})).toBeVisible();
     expect(screen.getByLabelText('Buffer')).toHaveValue('\\section{Renamed}\nBody.\n\\section{Second}\nOther body.');
   });
@@ -256,7 +259,6 @@ Closing text.
     render(<DocumentEditor value={root} path="main.tex" diagnostics={[]} visualRoot="main.tex" visualSources={sources}
       onChange={change} onSave={save}/>);
     fireEvent.click(screen.getByRole('switch', {name: 'Visual mode'}));
-    expandSection('First');
     const headings = screen.getAllByRole('textbox', {name: /^Heading /});
     expect(headings.map(heading => heading.textContent)).toEqual(['First', 'Method', 'Acknowledgments', 'Last']);
     expect(headings.map(heading => heading.getAttribute('aria-description'))).toEqual(['Heading number 1', 'Heading number 1.1', null, 'Heading number 2']);
@@ -265,6 +267,53 @@ Closing text.
     expect(screen.getAllByText('Document settings').every(element => element.closest('[hidden]'))).toBe(true);
     typeText(headings[0]!, 'Revised');
     expect(change).toHaveBeenCalledWith(root.replace('{First}', '{Revised}'));
+  });
+  it('switches from a file outline to the complete project and navigates to a repeated include in Visual', async () => {
+    const appendix = '\\chapter*{Appendix}\n\\section{Install}';
+    const root = 'main.tex';
+    const path = 'chapters/appendix.tex';
+    const sources = new Map([
+      [root, '\\documentclass{book}\n\\begin{document}\n\\chapter{Introduction}\n\\input{chapters/first}\n\\include{chapters/second}\n\\appendix\n\\input{chapters/appendix}\n\\end{document}'],
+      ['chapters/first.tex', '\\chapter{First chapter}\n\\input{details}'],
+      ['chapters/second.tex', '\\chapter{Second chapter}\n\\input{details}'],
+      ['chapters/details.tex', '\\section{Details}\nSome text.'],
+      [path, appendix]
+    ]);
+    function Editor() {
+      const editor = useRef<DocumentEditorHandle>(null);
+      const outline = useDocumentOutline(root, path, appendix);
+      return <>
+        <FileOutline filePath={path} projectRoot={outline.projectRoot} items={outline.items} activeVisualOffset={outline.activeVisualOffset}
+          height={260} onHeightChange={vi.fn()} onSelect={item => editor.current?.jumpToOutline(item)}/>
+        <DocumentEditor ref={editor} path={path} value={appendix} diagnostics={[]} visualRoot={root} visualSources={sources}
+          onProjectOutlineChange={outline.setProject} onVisualOutlineOffsetChange={outline.setVisualOffset} onChange={vi.fn()} onSave={save}/>
+      </>;
+    }
+    render(<Editor/>);
+    const fileTree = screen.getByRole('tree', {name: 'Outline of chapters/appendix.tex'});
+    expect(within(fileTree).getAllByRole('treeitem')).toHaveLength(2);
+
+    const toggle = screen.getByRole('switch', {name: 'Visual mode'});
+    fireEvent.click(toggle);
+    const projectTree = await screen.findByRole('tree', {name: 'Project outline of main.tex'});
+    expect(within(projectTree).getAllByRole('treeitem').map(row => row.querySelector('.outline-item span')?.textContent))
+      .toEqual(['Introduction', 'First chapter', 'Details', 'Second chapter', 'Details', 'Appendix', 'Install']);
+
+    const canvas = screen.getByRole('article', {name: 'Visual editor for main.tex'});
+    const title = (name: string, index = 0) => within(canvas).getAllByRole('textbox', {name: /^Heading /})
+      .filter(field => field.textContent === name)[index]!;
+    await waitFor(() => expect(title('Appendix').closest('.visual-block')).toHaveClass('visual-synctex-highlight'));
+    fireEvent.click(within(title('Second chapter').closest<HTMLElement>('.visual-block')!).getByRole('button', {name: 'Collapse section'}));
+
+    const secondDetails = within(projectTree).getAllByRole('button', {name: 'Details, chapters/details.tex, line 1'})[1]!;
+    fireEvent.click(secondDetails);
+    expect(title('Details', 1).closest('.visual-block')).toHaveClass('visual-synctex-highlight');
+    expect(secondDetails.closest('[role="treeitem"]')).toHaveClass('outline-row-selected');
+
+    fireEvent.click(within(projectTree).getByRole('button', {name: 'Install, chapters/appendix.tex, line 2'}));
+    await waitFor(() => expect(title('Install')).toHaveFocus());
+    fireEvent.click(toggle);
+    expect(await screen.findByRole('tree', {name: 'Outline of chapters/appendix.tex'})).toBeVisible();
   });
   it('opens and edits a TeX file that the current root does not include', () => {
     const change = vi.fn();
@@ -276,6 +325,43 @@ Closing text.
     typeText(paragraph, 'Revised draft.');
     expect(change).toHaveBeenCalledWith('Revised draft.');
   });
+  it('focuses clicked text and table cells across source files without scrolling the canvas', async () => {
+    const root = 'main.tex';
+    const chapter = 'chapter.tex';
+    const sources = new Map([
+      [root, String.raw`\begin{document}
+Opening paragraph.
+
+\begin{tabular}{ll}
+First cell & Second cell \\
+\end{tabular}
+\input{chapter}
+\end{document}`],
+      [chapter, 'Included paragraph.']
+    ]);
+    function Editor() {
+      const [path, setPath] = useState(root);
+      return <DocumentEditor path={path} value={sources.get(path)!} visualRoot={root} visualSources={sources}
+        diagnostics={[]} onChange={vi.fn()} onSave={save} onOpenProjectFile={setPath}/>;
+    }
+    render(<Editor/>);
+    fireEvent.click(screen.getByRole('switch', {name: 'Visual mode'}));
+    const paragraphWith = (text: string) => screen.getAllByRole('textbox').find(field => field.textContent === text)!;
+    await waitFor(() => expect(paragraphWith('Opening paragraph.')).toHaveFocus());
+
+    const paragraph = paragraphWith('Included paragraph.');
+    const cell = screen.getByRole('textbox', {name: 'Row 1, column 2'});
+    for (const field of [paragraph, cell]) {
+      const row = field.closest<HTMLElement>('.visual-block')!;
+      row.scrollIntoView = vi.fn();
+      expect(field).toHaveAttribute('contenteditable', 'false');
+      fireEvent.pointerDown(field, {button: 0});
+      await waitFor(() => expect(field).toHaveFocus());
+      expect(field).toHaveAttribute('contenteditable', 'true');
+      expect(row.scrollIntoView).not.toHaveBeenCalled();
+      expect(row).not.toHaveClass('visual-synctex-highlight');
+    }
+  });
   it('shows the text inside font commands and retains it and hidden comments in source', () => {
     const source = String.raw`\large{\textbf{Lời cảm ơn}}` + '% source note\r\n' + String.raw`\label{thanks} Thank you.`;
     const host = document.createElement('div');
@@ -284,27 +370,100 @@ Closing text.
     expect(host.querySelectorAll('[hidden]')).toHaveLength(2);
     expect(serializeInline(host)).toBe(source);
   });
-  it('shows inline images and TikZ while preserving their LaTeX when editing adjacent text', async () => {
+  it('edits only the text of a formatted cover while preserving LaTeX and the second cover', () => {
+    const cover = [
+      '\\begin{center}',
+      '\\large{\\textbf{TÊN ĐỀ TÀI\\\\ALPHA CINEMA}}',
+      '\\\\[2.6cm]',
+      '\\normalsize{\\textbf{KHOÁ LUẬN TỐT NGHIỆP',
+      '\t\\\\[2mm]',
+      '\tNgành: Công nghệ thông tin}}',
+      '\\end{center}'
+    ].join('\r\n');
+    const initial = `${cover}\r\n\r\n${cover}`;
+    const change = vi.fn();
+    function Editor({readOnly = false}: {readOnly?: boolean}) {
+      const [value, setValue] = useState(initial);
+      return <VisualEditor path="cover.tex" value={value} readOnly={readOnly} onSave={save} onOpenCode={code}
+        onChange={next => {change(next); setValue(next);}}/>;
+    }
+    const {rerender} = render(<Editor readOnly/>);
+    const title = screen.getAllByText('ALPHA CINEMA')[0]!;
+    const titleField = title.closest<HTMLElement>('[data-visual-font-text]')!;
+    expect(titleField).toHaveAttribute('contenteditable', 'false');
+    rerender(<Editor/>);
+    expect(titleField).toHaveAttribute('contenteditable', 'plaintext-only');
+    expect(titleField.closest('[data-visual-font]')).toHaveAttribute('contenteditable', 'false');
+
+    act(() => titleField.focus());
+    fireEvent.keyDown(titleField, {key: 'a', ctrlKey: true});
+    expect(window.getSelection()?.toString()).toBe('ALPHA CINEMA');
+    fireEvent.paste(titleField, {clipboardData: {getData: () => 'Beta\nCinema & Co'}});
+    const renamed = cover.replace('ALPHA CINEMA', 'Beta Cinema \\& Co');
+    expect(change).toHaveBeenLastCalledWith(`${renamed}\r\n\r\n${cover}`);
+
+    const thesis = screen.getAllByText('KHOÁ LUẬN TỐT NGHIỆP')[0]!;
+    const thesisField = thesis.closest<HTMLElement>('[data-visual-font-text]')!;
+    act(() => thesisField.focus());
+    fireEvent.compositionStart(thesisField);
+    thesis.textContent = 'ĐỒ ÁN TỐT NGHIỆP ';
+    fireEvent.input(thesisField);
+    expect(change).toHaveBeenCalledTimes(1);
+    fireEvent.compositionEnd(thesisField);
+    const edited = renamed.replace('KHOÁ LUẬN TỐT NGHIỆP', 'ĐỒ ÁN TỐT NGHIỆP');
+    expect(change).toHaveBeenLastCalledWith(`${edited}\r\n\r\n${cover}`);
+    expect(fireEvent.keyDown(thesisField, {key: 'Enter'})).toBe(false);
+    expect(change).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', {name: 'Undo'}));
+    expect(change).toHaveBeenLastCalledWith(`${renamed}\r\n\r\n${cover}`);
+    const restored = screen.getAllByText('KHOÁ LUẬN TỐT NGHIỆP');
+    expect(restored).toHaveLength(2);
+    expect(restored[0]!.closest('[data-visual-font-text]')).toHaveFocus();
+  });
+  it('hides spacing commands in Visual and preserves them when the title text changes', () => {
+    const line = '\\vfill \\hspace*{1em}\\textbf{HÀ NỘI - 2026} \\vspace{2cm}';
+    const source = ['\\medskip \\vspace*{2cm}', '', line].join('\r\n');
+    const {container} = render(<Harness initial={source}/>);
+    const title = screen.getByText('HÀ NỘI - 2026');
+    const paragraph = title.closest<HTMLElement>('[role="textbox"]')!;
+
+    expect(title).toBeVisible();
+    expect(container.querySelector('.visual-block-protected:not([hidden])')).toBeNull();
+    expect(paragraph.querySelector('.visual-inline-token')).toBeNull();
+    expect(serializeInline(paragraph)).toBe(line);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace(/\r\n/g, '\n'));
+
+    fireEvent.focus(paragraph);
+    title.textContent = 'HÀ NỘI - 2027';
+    fireEvent.input(paragraph);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace('2026', '2027').replace(/\r\n/g, '\n'));
+  });
+  it('shows inline images and a static TikZ block while preserving adjacent LaTeX', async () => {
     const picture = '\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}';
     const image = '\\includegraphics[width=.2\\linewidth]{figures/uet}';
     const source = 'Caption ' + image + '.\n\n' + picture;
     const png = 'data:image/png;base64,AQID';
-    const media = {image: vi.fn().mockResolvedValue(png), diagram: vi.fn().mockResolvedValue(png)};
+    const media = {image: vi.fn().mockResolvedValue(png)};
     const change = vi.fn();
     render(<VisualEditor path="main.tex" media={media} value={source} onChange={change} onSave={save} onOpenCode={code}/>);
     expect(await screen.findByRole('img', {name: 'uet'})).toHaveAttribute('src', png);
-    expect(await screen.findByRole('img', {name: 'TikZ diagram'})).toHaveAttribute('src', png);
+    const diagram = within(screen.getByText('TikZ diagram').closest<HTMLElement>('.visual-fallback')!);
     expect(media.image).toHaveBeenCalledWith('figures/uet', 'main.tex');
-    expect(media.diagram).toHaveBeenCalledWith(picture);
     const paragraph = screen.getByRole('textbox', {name: 'Paragraph 1'});
     fireEvent.focus(paragraph);
     paragraph.append(document.createTextNode(' Revised.'));
     fireEvent.input(paragraph);
     expect(change).toHaveBeenCalledWith('Caption ' + image + '. Revised.\n\n' + picture);
+    fireEvent.click(screen.getByText('TikZ diagram'));
+    expect(code).toHaveBeenCalledTimes(1);
+    expect(code).toHaveBeenLastCalledWith(3);
+    fireEvent.click(diagram.getByRole('button', {name: 'Code'}));
+    expect(code).toHaveBeenCalledTimes(2);
+    expect(code).toHaveBeenLastCalledWith(3);
   });
   it('restores italic formatting for selected text in Visual', () => {
     render(<Harness/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.focus(host); selectText(host);
     fireEvent.click(screen.getByRole('button', {name: 'Italic'}));
@@ -312,7 +471,6 @@ Closing text.
   });
   it('deletes only the right-clicked paragraph and restores it with undo', () => {
     render(<Harness/>);
-    expandSection();
     fireEvent.contextMenu(screen.getByRole('textbox', {name: 'Paragraph 3'}));
     fireEvent.click(screen.getByRole('menuitem', {name: 'Delete paragraph'}));
     expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace('Second paragraph.', ''));
@@ -321,7 +479,6 @@ Closing text.
   });
   it('removes an inline formula without removing its paragraph', () => {
     render(<Harness/>);
-    expandSection();
     fireEvent.contextMenu(screen.getByRole('button', {name: 'Edit inline formula'}));
     fireEvent.click(screen.getByRole('menuitem', {name: 'Delete inline formula'}));
     expect(screen.getByLabelText('Buffer')).toHaveValue(source.replace('$x^2$', ''));
@@ -353,6 +510,41 @@ Closing text.
     expect(context.clearRect).toHaveBeenCalledTimes(2);
     expect(undo).toBeDisabled();
     expect(screen.getByLabelText('Buffer')).toHaveValue(source);
+  });
+  it('accepts a clipboard image from the mode button while Upload image is active', async () => {
+    const createObjectURL = vi.fn(() => 'blob:formula-image');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = createObjectURL;
+      static override revokeObjectURL = revokeObjectURL;
+    });
+    const {unmount} = render(<Harness/>);
+    try {
+      fireEvent.click(screen.getByRole('button', {name: 'Formula'}));
+      const dialog = within(screen.getByRole('dialog', {name: 'Insert formula'}));
+      const upload = dialog.getByRole('button', {name: 'Upload image'});
+      await waitFor(() => expect(upload).toBeEnabled());
+
+      const image = new File(['image data'], 'formula.png', {type: 'image/png'});
+      const paste = {clipboardData: {files: [image]}};
+      expect(fireEvent.paste(upload, paste)).toBe(true);
+      fireEvent.click(upload);
+      upload.focus();
+      const convert = dialog.getByRole('button', {name: 'Convert to formula'});
+      expect(fireEvent.paste(upload, {clipboardData: {files: []}})).toBe(true);
+      expect(convert).toBeDisabled();
+      expect(fireEvent.paste(upload, paste)).toBe(false);
+      expect(createObjectURL).toHaveBeenCalledWith(image);
+      expect(dialog.getByRole('img', {name: 'Formula image preview'})).toBeVisible();
+      expect(convert).toBeEnabled();
+
+      fireEvent.click(dialog.getByRole('button', {name: 'Type'}));
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:formula-image');
+      expect(fireEvent.paste(upload, paste)).toBe(true);
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
   });
   it('inserts inline at the cursor inside formatted text and undoes the insertion in one step', async () => {
     render(<Harness initial={String.raw`Before \textbf{alpha beta} after.`}/>);
@@ -489,7 +681,6 @@ Cơ bản & 8.0 \\
   it('dismisses the context menu when the source changes or becomes read only', () => {
     const change = vi.fn();
     const {rerender} = render(<VisualEditor path="main.tex" value={source} onChange={change} onSave={save} onOpenCode={code}/>);
-    expandSection();
     fireEvent.contextMenu(screen.getByRole('textbox', {name: 'Paragraph 3'}));
     expect(screen.getByRole('menu', {name: 'Block actions'})).toBeInTheDocument();
     const next = source.replace('Second paragraph.', 'Updated text.');
@@ -545,21 +736,26 @@ Cơ bản & 8.0 \\
   it('protects shared View access and reloads external/AI edits', () => {
     const change = vi.fn();
     const {rerender} = render(<VisualEditor path="main.tex" value={source} onChange={change} onSave={save} onOpenCode={code} readOnly/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     expect(host).toHaveAttribute('contenteditable', 'false');
     typeText(host, 'Not allowed'); expect(change).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', {name: 'Text'})).toBeDisabled();
+    expect(screen.getByRole('button', {name: 'Formula'})).toBeDisabled();
+    expect(screen.getByRole('combobox', {name: 'Text style'})).toBeDisabled();
+    expect(screen.queryByRole('button', {name: 'Add a paragraph'})).not.toBeInTheDocument();
     rerender(<VisualEditor path="main.tex" value={source.replace('Second paragraph.', 'Updated by agent')} onChange={change} onSave={save} onOpenCode={code} readOnly/>);
     expect(screen.getByRole('textbox', {name: 'Paragraph 3'})).toHaveTextContent('Updated by agent');
   });
   it('navigates advanced blocks to their actual source line', () => {
     const text = '\\begin{document}\n\\begin{figure}\n\\includegraphics{plot}\n\\end{figure}\n\\end{document}';
     render(<Harness initial={text}/>);
-    fireEvent.click(screen.getByRole('button', {name: 'Code'})); expect(code).toHaveBeenCalledWith(2);
+    const button = screen.getByRole('button', {name: 'Code'});
+    expect(button.textContent).toBe('');
+    expect(button.querySelectorAll('svg')).toHaveLength(1);
+    fireEvent.click(button);
+    expect(code).toHaveBeenCalledWith(2);
   });
   it('highlights the targeted visual block with visual-synctex-highlight and stays in Visual mode on jumpTo', () => {
-    const editorRef = createRef<LatexEditorHandle>();
+    const editorRef = createRef<DocumentEditorHandle>();
     render(<DocumentEditor ref={editorRef} value={source} path="main.tex" diagnostics={[]} onChange={vi.fn()} onSave={save}/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
     fireEvent.click(toggle);
@@ -576,7 +772,7 @@ Cơ bản & 8.0 \\
     expect(blockRow).toHaveClass('visual-synctex-highlight');
   });
   it('switches to Code mode on jumpTo when target line is in preamble', () => {
-    const editorRef = createRef<LatexEditorHandle>();
+    const editorRef = createRef<DocumentEditorHandle>();
     render(<DocumentEditor ref={editorRef} value={source} path="main.tex" diagnostics={[]} onChange={vi.fn()} onSave={save}/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
     fireEvent.click(toggle);
@@ -592,7 +788,6 @@ Cơ bản & 8.0 \\
   it('triggers forward sync to PDF when Alt-clicking a visual block', () => {
     const syncToPdf = vi.fn();
     render(<VisualEditor path="main.tex" value={source} onChange={vi.fn()} onSave={save} onOpenCode={code} onSyncToPdf={syncToPdf}/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.click(host, { altKey: true });
     expect(syncToPdf).toHaveBeenCalledWith(7);
@@ -600,7 +795,6 @@ Cơ bản & 8.0 \\
   it('triggers forward sync to PDF with Mod-Alt-J shortcut in Visual editor', () => {
     const syncToPdf = vi.fn();
     render(<VisualEditor path="main.tex" value={source} onChange={vi.fn()} onSave={save} onOpenCode={code} onSyncToPdf={syncToPdf}/>);
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.focus(host);
     fireEvent.keyDown(host, { key: 'j', altKey: true, metaKey: true });
@@ -613,12 +807,345 @@ Cơ bản & 8.0 \\
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
 
-    expandSection();
     const host = screen.getByRole('textbox', {name: 'Paragraph 3'});
     fireEvent.focus(host);
 
     fireEvent.click(host, {altKey: true});
-    expect(syncToPdf).toHaveBeenCalledWith(7);
+    expect(syncToPdf).toHaveBeenCalledWith(7, undefined, 'main.tex');
+  });
+  it('jumps to the clicked source position in an included file from the Visual context menu', () => {
+    const root = 'main.tex';
+    const child = 'chapters/intro.tex';
+    const main = '\\begin{document}\n\\input{chapters/intro}\n\\end{document}';
+    const chapter = 'Lead in to the chapter.\n\\textbf{Find this text} after it.';
+    const syncToPdf = vi.fn();
+    const openFile = vi.fn();
+    const change = vi.fn();
+    render(<DocumentEditor value={main} path={root} diagnostics={[]} visualRoot={root}
+      visualSources={new Map([[root, main], [child, chapter]])} onOpenProjectFile={openFile}
+      onChange={change} onSave={save} onSyncToPdf={syncToPdf}/>);
+    fireEvent.click(screen.getByRole('switch', {name: 'Visual mode'}));
+    const text = screen.getByText('Find this text');
+    const caret = document.createRange();
+    caret.setStart(text.firstChild!, 5);
+    caret.collapse(true);
+    Object.defineProperty(document, 'caretRangeFromPoint', {configurable: true, value: () => caret});
+    try {
+      fireEvent.contextMenu(text, {clientX: 35, clientY: 50});
+      const goToPdf = screen.getByRole('menuitem', {name: 'Go to PDF'});
+      expect(goToPdf).toHaveFocus();
+      expect(screen.queryByRole('menuitem', {name: 'Delete paragraph'})).not.toBeInTheDocument();
+      expect(syncToPdf).not.toHaveBeenCalled();
+      fireEvent.click(goToPdf);
+      expect(syncToPdf).toHaveBeenCalledExactlyOnceWith(2, 14, child);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(openFile).not.toHaveBeenCalled();
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    }
+  });
+  it('keeps closing braces outside trailing comments when formatting bold', () => {
+    const initial = '\\documentclass{article}\n\\begin{document}\nHello % trailing comment\n\\end{document}';
+    render(<Harness initial={initial}/>);
+    const host = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(host);
+    selectText(host);
+    fireEvent.click(screen.getByRole('button', {name: 'Bold'}));
+    const next = screen.getByLabelText<HTMLTextAreaElement>('Buffer').value;
+    expect(next).not.toMatch(/%[^\n]*\}/);
+    expect(parseVisualDocument(next).complete).toBe(true);
+  });
+  it('rejects unescaped $ or % after line breaks in visual formulas while keeping escaped symbols valid', () => {
+    expect(isVisualFormula('50\\% + \\$5')).toBe(true);
+    expect(isVisualFormula('a \\\\$ b')).toBe(false);
+    expect(isVisualFormula('a \\\\% b')).toBe(false);
+    expect(isVisualFormula('a \\\\\\\\% b')).toBe(false);
+  });
+  it('collapses multiline pasted text in headings so \\section never contains blank lines', () => {
+    const initial = '\\documentclass{article}\n\\begin{document}\n\\section{Title}\nBody.\n\\end{document}';
+    render(<Harness initial={initial}/>);
+    const heading = screen.getByRole('textbox', {name: 'Heading 1'});
+    fireEvent.focus(heading);
+    selectText(heading);
+    fireEvent.paste(heading, {clipboardData: {getData: () => 'Line 1\n\nLine 2'}});
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial.replace('Title', 'Line 1 Line 2'));
+  });
+  it('preserves trailing spaces while typing in paragraphs and table cells without stranding extra spaces', () => {
+    const initial = '\\begin{document}\nOld\n\n\\begin{tabular}{lr}\nA & 1 \\\\\n\\end{tabular}\n\\end{document}';
+    render(<Harness initial={initial}/>);
+    const p1 = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(p1);
+    p1.textContent = 'New ';
+    fireEvent.input(p1);
+    expect(p1.textContent).toBe('New ');
+    p1.textContent = 'New world';
+    fireEvent.input(p1);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial.replace('Old', 'New world'));
+
+    const cell = screen.getByRole('textbox', {name: 'Row 1, column 1'});
+    fireEvent.focus(cell);
+    cell.textContent = 'Foo ';
+    fireEvent.input(cell);
+    expect(cell.textContent).toBe('Foo ');
+    cell.textContent = 'Foo Bar';
+    fireEvent.input(cell);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial.replace('Old', 'New world').replace('A & 1', 'Foo Bar & 1'));
+  });
+  it('does not merge paragraphs when pressing Backspace after a loaded inline image or Delete before a line break', async () => {
+    const png = 'data:image/png;base64,AQID';
+    const media = {image: vi.fn().mockResolvedValue(png)};
+    const initial = 'First\\\\\n\n\n\\includegraphics{a.png} Hello';
+    function MediaHarness() {
+      const [value, setValue] = useState(initial);
+      return <><VisualEditor path="main.tex" media={media} value={value} onChange={setValue} onSave={save} onOpenCode={code}/><textarea aria-label="Buffer" value={value} readOnly/></>;
+    }
+    render(<MediaHarness/>);
+    await screen.findByRole('img', {name: 'a.png'});
+
+    const p1 = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(p1);
+    const delRange = document.createRange();
+    delRange.setStart(p1.firstChild!.firstChild!, 'First'.length);
+    delRange.collapse(true);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(delRange);
+    const delEv = new KeyboardEvent('keydown', {key: 'Delete', bubbles: true, cancelable: true});
+    act(() => { p1.dispatchEvent(delEv); });
+    expect(delEv.defaultPrevented).toBe(false);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial);
+
+    const p2 = screen.getByRole('textbox', {name: 'Paragraph 2'});
+    fireEvent.focus(p2);
+    const textSpan = [...p2.childNodes].find(node => node.textContent?.includes('Hello'))!;
+    const bsRange = document.createRange();
+    bsRange.setStart(textSpan.firstChild!, 0);
+    bsRange.collapse(true);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(bsRange);
+    const bsEv = new KeyboardEvent('keydown', {key: 'Backspace', bubbles: true, cancelable: true});
+    act(() => { p2.dispatchEvent(bsEv); });
+    expect(bsEv.defaultPrevented).toBe(false);
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial);
+  });
+  it('reverts an empty paragraph created by Enter on immediate Backspace without phantom newlines or no-op undo', () => {
+    const initial = 'Hello world.';
+    render(<Harness initial={initial}/>);
+    const p1 = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(p1);
+    const endRange = document.createRange();
+    endRange.selectNodeContents(p1);
+    endRange.collapse(false);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(endRange);
+    fireEvent.keyDown(p1, {key: 'Enter'});
+
+    const p2 = screen.getByRole('textbox', {name: 'Paragraph 2'});
+    fireEvent.focus(p2);
+    const startRange = document.createRange();
+    startRange.selectNodeContents(p2);
+    startRange.collapse(true);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(startRange);
+    fireEvent.keyDown(p2, {key: 'Backspace'});
+
+    expect(screen.getByLabelText('Buffer')).toHaveValue(initial);
+    expect(screen.getByRole('button', {name: 'Undo'})).toBeDisabled();
+  });
+  it('keeps lists editable when typing % or leading [Note], and preserves abstract wrapper when cleared', () => {
+    const listDoc = '\\begin{document}\n\\begin{itemize}\n\\item Progress\n\\end{itemize}\n\\end{document}';
+    render(<Harness initial={listDoc}/>);
+    typeText(screen.getByRole('textbox', {name: 'List item 1'}), 'Progress 100%');
+    expect(screen.queryByText('Custom list')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', {name: 'List item 1'})).toHaveTextContent('Progress 100%');
+    typeText(screen.getByRole('textbox', {name: 'List item 1'}), '[Note] item');
+    expect(screen.queryByText('Custom list')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', {name: 'List item 1'})).toHaveTextContent('[Note] item');
+    expect(screen.getByLabelText('Buffer')).toHaveValue(listDoc.replace('Progress', '{[}Note] item'));
+
+    cleanup();
+    const abstractDoc = '\\begin{document}\n\\begin{abstract}\nOnly paragraph.\n\\end{abstract}\n\\end{document}';
+    render(<Harness initial={abstractDoc}/>);
+    typeText(screen.getByRole('textbox', {name: 'Paragraph 1'}), '');
+    expect(screen.queryByRole('button', {name: 'Code'})).not.toBeInTheDocument();
+    typeText(screen.getByRole('textbox', {name: 'Paragraph 1'}), 'Rewritten abstract.');
+    expect(screen.getByLabelText('Buffer')).toHaveValue(abstractDoc.replace('Only paragraph.', 'Rewritten abstract.'));
+  });
+  it('keeps table cells editable with unmatched brackets after %, formats on immediate Ctrl+B, and cancels start-of-paragraph Enter scaffold on Backspace', () => {
+    render(<Harness initial={'\\begin{tabular}{ll}\nA & B \\\\\n\\end{tabular}'}/>);
+    typeText(screen.getByRole('textbox', {name: 'Row 1, column 1'}), '50% [0, 1)');
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', {name: 'Row 1, column 1'})).toHaveTextContent('50% [0, 1)');
+
+    cleanup();
+    render(<Harness initial={'Hello world.'}/>);
+    const p1 = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(p1);
+    const allRange = document.createRange();
+    allRange.selectNodeContents(p1);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(allRange);
+    // Do not fire selectionchange first; Ctrl+B must read the live selection.
+    fireEvent.keyDown(p1, {key: 'b', ctrlKey: true});
+    expect(screen.getByLabelText('Buffer')).toHaveValue('\\textbf{Hello world.}');
+    fireEvent.click(screen.getByRole('button', {name: 'Undo'}));
+
+    const p1Reset = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(p1Reset);
+    const startRange = document.createRange();
+    startRange.setStart(p1Reset.firstChild!.firstChild!, 0);
+    startRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(startRange);
+    fireEvent.keyDown(p1Reset, {key: 'Enter'});
+    const shifted = screen.getByRole('textbox', {name: 'Paragraph 2'});
+    fireEvent.focus(shifted);
+    const shiftedStart = document.createRange();
+    shiftedStart.setStart(shifted.firstChild!.firstChild!, 0);
+    shiftedStart.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(shiftedStart);
+    fireEvent.keyDown(shifted, {key: 'Backspace'});
+    expect(screen.getByLabelText('Buffer')).toHaveValue('Hello world.');
+    expect(screen.getByRole('button', {name: 'Undo'})).toBeDisabled();
+  });
+  it('allows adding a paragraph into an empty included file in multi-file Visual mode', () => {
+    const root = '\\documentclass{article}\n\\begin{document}\n\\section{Main}\n\\input{chapter1}\n\\end{document}';
+    function MultiFileEmpty() {
+      const [ch1, setCh1] = useState('');
+      const sources = new Map([['main.tex', root], ['chapter1.tex', ch1]]);
+      return <>
+        <DocumentEditor path="chapter1.tex" value={ch1} diagnostics={[]} visualRoot="main.tex" visualSources={sources} onChange={setCh1} onSave={save}/>
+        <textarea aria-label="Chapter 1" value={ch1} readOnly/>
+      </>;
+    }
+    render(<MultiFileEmpty/>);
+    fireEvent.click(screen.getByRole('switch', {name: 'Visual mode'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Add a paragraph'}));
+    const editableParagraph = screen.getAllByRole('textbox', {name: /^Paragraph /}).find(el => el.getAttribute('contenteditable') === 'true');
+    expect(editableParagraph).toBeDefined();
+    typeText(editableParagraph!, 'First chapter paragraph.');
+    expect(screen.getByLabelText('Chapter 1')).toHaveValue('First chapter paragraph.');
+    fireEvent.click(screen.getByRole('button', {name: 'Undo'}));
+    expect(screen.getByLabelText('Chapter 1')).toHaveValue('');
+  });
+  it('targets typeset lines for protected equations, figures, and tables from the Visual context menu', () => {
+    const doc = [
+      '\\begin{document}',
+      '\\begin{equation}',
+      '  a^2 + b^2 = c^2',
+      '\\end{equation}',
+      '',
+      '\\begin{figure}[h]',
+      '\\centering',
+      '\\includegraphics{diagram.png}',
+      '\\caption{System overview}',
+      '\\end{figure}',
+      '',
+      '\\begin{table}[h]',
+      '\\centering',
+      '\\caption{Results table}',
+      '\\begin{tabular}{ll}',
+      'A & B \\\\',
+      '\\end{tabular}',
+      '\\end{table}',
+      '\\end{document}'
+    ].join('\n');
+    const syncToPdf = vi.fn();
+    render(<VisualEditor path="main.tex" value={doc} onChange={vi.fn()} onSave={save} onOpenCode={code} onSyncToPdf={syncToPdf}/>);
+
+    // Equation block -> targets closing \end{equation} (line 4), where TeX emits math SyncTeX records
+    const equationBlock = screen.getByText('Equation').closest('.visual-block')!;
+    fireEvent.contextMenu(equationBlock);
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+    expect(syncToPdf).toHaveBeenLastCalledWith(4, 1);
+
+    // Figure block -> targets \includegraphics (line 8) instead of \begin{figure} (line 6)
+    const figureBlock = screen.getByText(/Figure/).closest('.visual-block')!;
+    fireEvent.contextMenu(figureBlock);
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+    expect(syncToPdf).toHaveBeenLastCalledWith(8, 1);
+
+    // Table caption -> targets \caption (line 14) instead of \begin{table} (line 12)
+    const tableCaption = screen.getByText('Results table');
+    fireEvent.contextMenu(tableCaption);
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+    expect(syncToPdf).toHaveBeenLastCalledWith(14, 1);
+  });
+  it('uses exact source line and column for Mod-Alt-J after inline formatting in Visual mode', () => {
+    const doc = [
+      '\\begin{document}',
+      'First line with \\textbf{bold text} and more.',
+      'Second line target.',
+      '\\end{document}'
+    ].join('\n');
+    const syncToPdf = vi.fn();
+    render(<VisualEditor path="main.tex" value={doc} onChange={vi.fn()} onSave={save} onOpenCode={code} onSyncToPdf={syncToPdf}/>);
+    const host = screen.getByRole('textbox', {name: 'Paragraph 1'});
+    fireEvent.focus(host);
+    const secondText = [...host.querySelectorAll('span')].find(el => el.textContent?.includes('Second line target.'))!;
+    const range = document.createRange();
+    range.setStart(secondText.firstChild!, secondText.textContent!.indexOf('target'));
+    range.collapse(true);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    fireEvent.keyDown(host, {key: 'j', altKey: true, ctrlKey: true});
+    expect(syncToPdf).toHaveBeenCalledExactlyOnceWith(3, 'Second line '.length + 1);
+  });
+  it('targets closing lines for amsmath gather/multline, column 1 for single-line equations, and token starts for opaque inline tokens', () => {
+    const doc = [
+      '\\begin{document}',
+      'See \\cite{ref1} and break\\\\',
+      'next line.',
+      '',
+      '\\begin{gather}',
+      '  a = b \\\\',
+      '  c = d',
+      '\\end{gather}',
+      '',
+      '\\begin{equation} a + b = c \\end{equation}',
+      '\\end{document}'
+    ].join('\n');
+    const syncToPdf = vi.fn();
+    render(<VisualEditor path="main.tex" value={doc} onChange={vi.fn()} onSave={save} onOpenCode={code} onSyncToPdf={syncToPdf}/>);
+
+    // Right-click on \cite opaque token -> start of \cite (col 5), not end (col 16)
+    const citeToken = screen.getByText('Citation');
+    const citeRange = document.createRange();
+    citeRange.setStart(citeToken.firstChild!, 2);
+    citeRange.collapse(true);
+    Object.defineProperty(document, 'caretRangeFromPoint', {configurable: true, value: () => citeRange});
+    try {
+      fireEvent.contextMenu(citeToken, {clientX: 40, clientY: 40});
+      fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+      expect(syncToPdf).toHaveBeenLastCalledWith(2, 'See '.length + 1);
+
+      // Right-click on <br> (\\) -> stays on line 2 at start of \\, not pushed to line 3
+      const br = screen.getByRole('textbox', {name: 'Paragraph 1'}).querySelector('br')!;
+      const brRange = document.createRange();
+      brRange.setStart(br, 0);
+      brRange.collapse(true);
+      Object.defineProperty(document, 'caretRangeFromPoint', {configurable: true, value: () => brRange});
+      fireEvent.contextMenu(br, {clientX: 40, clientY: 60});
+      fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+      expect(syncToPdf).toHaveBeenLastCalledWith(2, 'See \\cite{ref1} and break'.length + 1);
+    } finally {
+      Reflect.deleteProperty(document, 'caretRangeFromPoint');
+    }
+
+    // gather block -> targets closing \end{gather} (line 8)
+    const gatherBlock = screen.getByText('gather').closest('.visual-block')!;
+    fireEvent.contextMenu(gatherBlock);
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+    expect(syncToPdf).toHaveBeenLastCalledWith(8, 1);
+
+    // single-line equation -> targets line 10, column 1 (not \end{equation})
+    const eqBlock = screen.getByText('Equation').closest('.visual-block')!;
+    fireEvent.contextMenu(eqBlock);
+    fireEvent.click(screen.getByRole('menuitem', {name: 'Go to PDF'}));
+    expect(syncToPdf).toHaveBeenLastCalledWith(10, 1);
   });
 });
 

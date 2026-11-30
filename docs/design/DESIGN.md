@@ -120,16 +120,13 @@ After opening a project, the canonical editor workspace is:
 │              │                               │                     │
 │              ├───────────────────────────────┤                     │
 │              │ Problems (collapsible)        │                     │
-├──────────────┴───────────────────────────────┴─────────────────────┤
-│ Filesystem workspace       active file       engine / history     │
-└────────────────────────────────────────────────────────────────────┘
+└──────────────┴───────────────────────────────┴─────────────────────┘
 ```
 
 Canonical dimensions:
 
 ```css
 --topbar-height: 49px;
---statusbar-height: 25px;
 --explorer-width: 232px;
 --pdf-width: 520px;
 --problems-height: 220px;
@@ -192,7 +189,7 @@ technical values. System fallbacks are required when fonts are unavailable.
 | Control | 13 / 18px | 500 |
 | Panel title | 12 / 16px | 600 |
 | Empty-state title | 14 / 20px | 600 |
-| Source | 13 / 21px | 400 |
+| Source | 14 / 23px | 400 |
 | Welcome title | 36 / 42px | 600 |
 
 Spacing follows a 4px scale: 4, 8, 12, 16, 20, 24, 32, 40, and 48px.
@@ -202,7 +199,7 @@ Functional controls use 4–16px most often. Avoid nested card layouts.
 
 1. Canvas: application background.
 2. Surface: editor, top bar, inputs, and PDF page.
-3. Subtle surface: explorer, status bar, and PDF viewport.
+3. Subtle surface: explorer and PDF viewport.
 4. Selected surface: white or accent-soft plus a non-color selection indicator.
 5. Floating surface: menus and toasts with one hairline and restrained shadow.
 
@@ -283,9 +280,10 @@ missing compiler image is reported with the exact local build command.
   dragging an explorer row moves it within the project without overwriting.
 - Right-clicking any row opens a compact Rename/Delete menu. Rename stays inline,
   while deletion requires explicit confirmation and updates the root document.
-- A resizable `File outline` panel sits below the project tree. It parses the
-  active `.tex` buffer live, presents heading levels as collapsible hierarchy,
-  and navigates the editor to the selected source line without saving first.
+- The resizable outline panel sits below the project tree. Code mode shows the
+  active file's headings, and Visual mode shows the root document and its
+  included headings in reading order. Both outlines support collapsing levels
+  and navigation to the selected heading.
 
 The explorer shows implementation structure because source editing is the MVP,
 but it remains visually quieter than the active document.
@@ -316,8 +314,8 @@ IDE decoration. Source text uses the neutral surface and the product token syste
   the initial presentation. Switching modes never saves or rewrites the source.
 - Both modes share one workspace buffer, save state, external-conflict handling,
   compile flow and collaboration access rules. Visual mode never grants Edit
-  access. File outline navigation works in either mode; protected source and
-  preamble locations open at the relevant Code position.
+  access. Project outline selections jump to the heading in Visual. Protected
+  source and preamble locations open at the relevant Code position.
 - The visual surface fills the editor pane. Page edges and editing blocks have
   no decorative borders. The toolbar prioritizes undo, redo, bold and formulas.
   Secondary formatting and document details live in the More menu. The footer
@@ -337,11 +335,13 @@ IDE decoration. Source text uses the neutral surface and the product token syste
   preserve every byte. Preambles, comments, custom commands, references and
   unsupported structures are retained, rather than regenerated from HTML.
   Paste accepts plain text and typed LaTeX-special characters are escaped.
+- Chapters and sections open by default in document order on a continuous canvas.
+  A chevron beside each heading with content toggles its section. Numbered headings
+  follow the LaTeX source.
 - Drag handles and their arrow keys reorder supported blocks within a file.
   Moving a heading moves its section and nested headings among its peers. Tables
-  move with their captions and labels. Sections start collapsed, with a visible
-  control beside each heading that contains content. Each move is a single undo
-  step. Simple `\input` and `\include` links open project files.
+  move with their captions and labels. Each move is a single undo step. Simple
+  `\input` and `\include` links open project files.
 - Standard `tabular` tables show their cells, alignment and rules in Visual.
   Users can edit text inside a cell. The table structure, caption, and labels
   stay in the source, and unfamiliar table layouts retain the Code fallback.
@@ -438,14 +438,11 @@ technical details.
 - Missing compiler image: explain that Docker Desktop must be running and that
   `npm run compiler:build` creates the required local image.
 
-## 15. Status bar
+## 15. Save feedback
 
-The status bar is informational, not a second toolbar. It may show:
-
-- filesystem workspace indicator;
-- active relative file path;
-- internal history availability;
-- selected engine.
+The workspace extends to the bottom of the window. Local projects show unsaved changes,
+active saves, and save errors in the top bar. Shared projects show draft and save feedback
+near the View, Edit, and Done controls.
 
 Do not show branch names, commit hashes, remote status, container status, or server
 ports in the workspace. Shared projects expose account and collaboration actions

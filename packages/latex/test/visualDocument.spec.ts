@@ -50,6 +50,15 @@ describe('lossless visual document projection', () => {
     const examples = [String.raw`Hello \textbf{nested \emph{text}} and \cite[p.~2]{a,b}.`, String.raw`100\% \& \$5 \_ \{x\} \textbackslash{} ~end.`, 'A % comment\nB', String.raw`$a + b$ and \(c\) and \custom[option]{nested {group}}`, String.raw`\verb|{not a group}|`];
     for (const source of examples) expect(parseInline(source).map(node => node.source).join('')).toBe(source);
   });
+  it('keeps layout spacing and its exact arguments separate from adjacent content', () => {
+    const spacing = ['\\vfill', '\\hspace*{1em}', '\\vspace {2cm}', '\\qquad'];
+    const source = spacing[0] + '{group}' + spacing[1] + '[note]' + spacing.slice(2).join('');
+    const nodes = parseInline(source);
+    expect(nodes.filter(node => node.spacing).map(node => node.source)).toEqual(spacing);
+    expect(nodes.find(node => node.source === '{group}')?.spacing).toBeUndefined();
+    expect(nodes.find(node => node.source === '[note]')?.kind).toBe('text');
+    expect(nodes.map(node => node.source).join('')).toBe(source);
+  });
   it('ignores commented boundaries and verbatim content', () => {
     const source = String.raw`\documentclass{article}
 % \begin{document}
@@ -130,9 +139,54 @@ Next paragraph.`;
     expect(parseInline('Before ' + image + ' after')[1]).toMatchObject({source: image, graphic});
     expect(parseVisualDocument(source).blocks[0]?.caption).toBe('Caption');
   });
+  it('ignores commented closing delimiters inside multiline display math', () => {
+    const source = '\\begin{document}\n\\[\nx + 1 % \\] commented closer\n+ 2\n\\]\n\nAfter.\n\\end{document}';
+    const result = parseVisualDocument(source);
+    expect(result.complete).toBe(true);
+    expect(result.blocks.map(block => [block.kind, block.label])).toEqual([
+      ['protected', 'Equation'],
+      ['paragraph', undefined]
+    ]);
+    expect(source.slice(result.blocks[0]!.from, result.blocks[0]!.to)).toContain('+ 2\n\\]');
+    expect(source.slice(result.blocks[1]!.from, result.blocks[1]!.to)).toBe('After.');
+  });
   it('protects macro definitions rather than treating them as editable prose', () => {
     expect(parseVisualDocument(String.raw`\def\foo#1{#1}
 A line.`).blocks[0]?.kind).toBe('protected');
+  });
+  it('keeps list items editable with escaped % or braced leading [, while still protecting real comments and custom labels', () => {
+    const editable = '\\begin{document}\n\\begin{itemize}\n\\item Progress 100\\%\n\\item {[}Note] text\n\\end{itemize}\n\\end{document}';
+    const doc = parseVisualDocument(editable);
+    expect(doc.blocks.map(b => b.kind)).toEqual(['item', 'item']);
+    expect(parseInline('{[}Note]').map(n => n.text).join('')).toBe('[Note]');
+    expect(parseInline('{[}Note]').map(n => n.source).join('')).toBe('{[}Note]');
+
+    const commented = '\\begin{document}\n\\begin{itemize}\n\\item One % real comment\n\\end{itemize}\n\\end{document}';
+    expect(parseVisualDocument(commented).blocks[0]).toMatchObject({kind: 'protected', label: 'Custom list'});
+
+    const customLabel = '\\begin{document}\n\\begin{itemize}\n\\item[Custom] One\n\\end{itemize}\n\\end{document}';
+    expect(parseVisualDocument(customLabel).blocks[0]).toMatchObject({kind: 'protected', label: 'Custom list'});
+  });
+  it('ignores commented preamble commands in fragments, commented unsafe macros in prose, and unclosed [ after escaped symbols', () => {
+    const fragment = '% \\usepackage{amsmath}\n% \\documentclass{article}\n\\section{Chapter 1}\nBody text.';
+    const fragDoc = parseVisualDocument(fragment);
+    expect(fragDoc.complete).toBe(true);
+    expect(fragDoc.blocks.map(b => b.kind)).toEqual(['protected', 'protected', 'heading', 'paragraph']);
+
+    const trailingComment = '\\begin{document}\nHello world. % \\end{draft}\n\\end{document}';
+    expect(parseVisualDocument(trailingComment).blocks[0]?.kind).toBe('paragraph');
+
+    const unclosedBracket = '\\begin{document}\n\\begin{quote}\n50\\% [0, 1)\n\\end{quote}\nAfter.\n\\end{document}';
+    const bracketDoc = parseVisualDocument(unclosedBracket);
+    expect(bracketDoc.complete).toBe(true);
+    expect(bracketDoc.blocks.map(b => b.kind)).toEqual(['paragraph', 'paragraph']);
+
+    const singleNewlineInclude = '\\begin{document}\nIntro line.\n\\input{chapter1}\n\\end{document}';
+    const incDoc = parseVisualDocument(singleNewlineInclude);
+    expect(incDoc.blocks.map(b => [b.kind, b.includedPath])).toEqual([
+      ['paragraph', undefined],
+      ['protected', 'chapter1']
+    ]);
   });
 });
 

@@ -11,7 +11,7 @@ interface Props {
   onClose(): void;
 }
 
-/** Shared keyboard and focus behavior for collaboration dialogs. */
+/** Shared keyboard and focus behavior for modal dialogs. */
 export function Dialog({title,description,label,closeLabel='Close dialog',busy=false,children,onClose}: Props) {
   const ref = useRef<HTMLElement>(null);
   const id = useId();
@@ -23,7 +23,7 @@ export function Dialog({title,description,label,closeLabel='Close dialog',busy=f
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   }, []);
   return <div className="dashboard-dialog-backdrop" onMouseDown={event => {if (!busy && event.target === event.currentTarget) onClose();}}>
-    <section ref={ref} className="dashboard-dialog collaboration-dialog" role="dialog" aria-modal="true" aria-label={label} aria-labelledby={label ? undefined : `${id}-title`} aria-describedby={description ? `${id}-description` : undefined} onKeyDown={event => {
+    <section ref={ref} className="dashboard-dialog app-dialog" role="dialog" aria-modal="true" aria-label={label} aria-labelledby={label ? undefined : `${id}-title`} aria-describedby={description ? `${id}-description` : undefined} onKeyDown={event => {
       if (event.key === 'Escape') { event.stopPropagation(); if (!busy) onClose(); }
       if (event.key !== 'Tab') return;
       const controls = [...(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href], math-field:not([disabled])') ?? [])]

@@ -30,8 +30,8 @@ file_size_limit = "25MiB"
 enabled = false
 [auth]
 enabled = true
-site_url = "http://127.0.0.1:4318"
-additional_redirect_urls = ["http://127.0.0.1:*/auth/callback/*"]
+site_url = "http://127.0.0.1:4318/auth/confirmed"
+additional_redirect_urls = ["http://127.0.0.1:*/auth/callback/*", "http://127.0.0.1:*/auth/recovery/*"]
 jwt_expiry = 3600
 enable_refresh_token_rotation = true
 enable_signup = true

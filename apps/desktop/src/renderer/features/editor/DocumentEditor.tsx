@@ -1,12 +1,13 @@
 import { Code2, FilePenLine } from 'lucide-react';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { parseVisualDocument } from '@easy-latex/latex';
-import type { Diagnostic, LatexEngine } from '@easy-latex/shared-types';
+import type { Diagnostic } from '@easy-latex/shared-types';
 import { LatexEditor, type LatexEditorHandle } from './LatexEditor';
 import { VisualEditor, type VisualEditorHandle } from './visual/VisualEditor';
-import { latexPreamble, readArticleLayout } from './visual/articleLayout';
+import { latexPreamble, readArticleLayout, stripLatexComments } from './visual/articleLayout';
 import { canEditVisualRange, composeVisualProject, editVisualProject, sourceAtVisualOffset, visualLineColumn, visualLineOffset, visualOffsetForSource, type VisualSourcePosition } from './visual/projectDocument';
 import { createVisualMedia } from './visual/visualMedia';
+import { parseProjectOutline, type OutlineEntry, type ProjectOutline } from './visual/projectOutline';
 import { visualImageMime } from '../../../visualImages';
 import './visual/visual.css';
 
@@ -21,32 +22,52 @@ interface Props {
   visualSources?: ReadonlyMap<string, string> | undefined;
   visualLayoutLog?: string | undefined;
   visualMediaWorkspace?: string | undefined;
-  visualMediaEngine?: LatexEngine | undefined;
   onChange(value: string): void;
   onSave(): void;
   onCursorLineChange?(line: number): void;
-  onSyncToPdf?(line?: number): void;
+  onProjectOutlineChange?(outline: ProjectOutline | null): void;
+  onVisualOutlineOffsetChange?(offset: number | undefined): void;
+  onSyncToPdf?(line?: number, column?: number, file?: string): void;
+}
+
+export interface DocumentEditorHandle extends LatexEditorHandle {
+  jumpToOutline(item: OutlineEntry): void;
+}
+
+interface SourceJumpOptions {
+  projectTarget?: {text: string; offset: number};
+  preserveScroll?: boolean;
 }
 
 /** Both presentations share the workspace buffer and all save/conflict/access rules. */
-export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function DocumentEditor(props, forwardedRef) {
+export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function DocumentEditor(props, forwardedRef) {
   const [mode, setMode] = useState<'code' | 'visual'>('code');
   const [visualToolbarHost, setVisualToolbarHost] = useState<HTMLDivElement | null>(null);
   const currentLine = useRef(1);
   const visualLocation = useRef<VisualSourcePosition | null>(null);
-  const [jump, setJump] = useState<{mode: 'code' | 'visual'; position: VisualSourcePosition} | null>(null);
+  const [jump, setJump] = useState<(SourceJumpOptions & {mode: 'code' | 'visual'; position: VisualSourcePosition}) | null>(null);
   const navigation = useRef(0);
   const pendingFile = useRef<string | null>(null);
   const code = useRef<LatexEditorHandle>(null);
   const visual = useRef<VisualEditorHandle>(null);
   const isTex = props.path.toLowerCase().endsWith('.tex');
   const visualActive = isTex && mode === 'visual';
-  const projection = useMemo(() => {
+  const projectDocument = useMemo(() => {
     if (!props.visualRoot || !props.visualSources) return null;
-    const sources = new Map(props.visualSources).set(props.path, props.value);
-    const document = composeVisualProject(props.visualRoot, sources);
-    return document?.spans.some(span => span.path === props.path) ? document : null;
+    return composeVisualProject(props.visualRoot, new Map(props.visualSources).set(props.path, props.value));
   }, [props.path, props.value, props.visualSources, props.visualRoot]);
+  const projection = projectDocument?.spans.some(span => span.path === props.path) ? projectDocument : null;
+  const {onProjectOutlineChange, onVisualOutlineOffsetChange} = props;
+  const projectOutline = useMemo<ProjectOutline | null>(() => {
+    if (!onProjectOutlineChange || !visualActive || !projectDocument || !props.visualRoot) return null;
+    return {root: props.visualRoot, activePath: props.path, items: parseProjectOutline(projectDocument, props.visualRoot)};
+  }, [onProjectOutlineChange, visualActive, projectDocument, props.path, props.visualRoot]);
+  useEffect(() => {onProjectOutlineChange?.(projectOutline);}, [onProjectOutlineChange, projectOutline]);
+  useEffect(() => () => onProjectOutlineChange?.(null), [onProjectOutlineChange]);
+  const hasVisualCursor = visualActive && projection !== null;
+  useEffect(() => {
+    if (!hasVisualCursor) onVisualOutlineOffsetChange?.(undefined);
+  }, [hasVisualCursor, onVisualOutlineOffsetChange]);
   const visualValue = projection?.text ?? props.value;
   const visualValueRef = useRef(visualValue); visualValueRef.current = visualValue;
   const layoutSource = projection?.sources.get(props.visualRoot ?? '') ?? props.value;
@@ -61,16 +82,21 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
   }, [layoutSource]);
   const media = useMemo(() => props.visualMediaWorkspace && createVisualMedia(JSON.parse(imagePaths) as string[], {
     workspacePath: props.visualMediaWorkspace,
-    engine: props.visualMediaEngine ?? 'pdflatex',
     preamble: mediaPreamble
-  }) || undefined, [imagePaths, mediaPreamble, props.visualMediaWorkspace, props.visualMediaEngine]);
+  }) || undefined, [imagePaths, mediaPreamble, props.visualMediaWorkspace]);
   const lastGeometry = useRef<{log: string; preamble: string} | null>(null);
   if (props.visualLayoutLog && lastGeometry.current?.log !== props.visualLayoutLog && /\\documentclass\b/.test(preamble)) {
     lastGeometry.current = {log: props.visualLayoutLog, preamble};
   }
   const layoutLog = lastGeometry.current?.preamble === preamble ? lastGeometry.current.log : undefined;
-  const dynamicLayout = /\\(?:twocolumn|onecolumn|newgeometry)\b/.test(visualValue);
+  const dynamicLayout = /\\(?:twocolumn|onecolumn|newgeometry)\b/.test(stripLatexComments(visualValue));
   const layout = useMemo(() => dynamicLayout ? null : readArticleLayout(preamble, layoutLog), [dynamicLayout, preamble, layoutLog]);
+  const defaultInsertOffset = useMemo(() => {
+    if (!projection || projection.repeated.has(props.path)) return null;
+    const {bodyFrom, bodyTo} = parseVisualDocument(projection.text);
+    const span = [...projection.spans].reverse().find(item => item.path === props.path && item.start <= bodyTo && item.end >= bodyFrom);
+    return span ? Math.max(bodyFrom, Math.min(span.end, bodyTo)) : null;
+  }, [projection, props.path]);
 
   const positionForOffset = (offset: number) => projection ? sourceAtVisualOffset(projection, offset) : {path: props.path, ...visualLineColumn(props.value, offset)};
   const visualPoint = (position: VisualSourcePosition) => {
@@ -79,7 +105,7 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
   };
   const visualPointRef = useRef(visualPoint); visualPointRef.current = visualPoint;
 
-  const jumpToSource = async (position: VisualSourcePosition, nextMode: 'code' | 'visual') => {
+  const jumpToSource = async (position: VisualSourcePosition, nextMode: 'code' | 'visual', options: SourceJumpOptions = {}) => {
     const request = ++navigation.current;
     if (position.path !== props.path) {
       if (!props.onOpenProjectFile) return;
@@ -94,7 +120,7 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
     }
     currentLine.current = position.line;
     setMode(nextMode);
-    setJump({mode: nextMode, position});
+    setJump({mode: nextMode, position, ...options});
   };
 
   useEffect(() => {
@@ -102,8 +128,10 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
     const request = requestAnimationFrame(() => {
       if (mode === 'code') code.current?.jumpTo(jump.position.line, jump.position.column);
       else {
-        const point = visualPointRef.current(jump.position);
-        visual.current?.jumpTo(point.line, point.column);
+        const point = jump.projectTarget?.text === visualValueRef.current
+          ? visualLineColumn(jump.projectTarget.text, jump.projectTarget.offset)
+          : visualPointRef.current(jump.position);
+        visual.current?.jumpTo(point.line, point.column, jump);
       }
       setJump(null);
     });
@@ -115,8 +143,8 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
     props.onCursorLineChange?.(line);
   };
 
-  useImperativeHandle(forwardedRef, () => ({
-    jumpTo(line, column) {
+  useImperativeHandle(forwardedRef, () => {
+    const jumpTo = (line: number, column?: number) => {
       currentLine.current = line;
       if (visualActive) {
         const offset = visualLineOffset(props.value, line, column);
@@ -131,9 +159,30 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
         return;
       }
       code.current?.jumpTo(line, column);
-    },
-    focus() { (visualActive ? visual.current : code.current)?.focus(); }
-  }), [visualActive, props.path, props.value]);
+    };
+    return {
+      jumpTo,
+      jumpToOutline(item) {
+        if (!visualActive || item.visualOffset === undefined || !projectDocument) {
+          jumpTo(item.line, item.column);
+          return;
+        }
+        if (projection) {
+          navigation.current++;
+          pendingFile.current = null;
+          setJump(null);
+          const point = visualLineColumn(projection.text, item.visualOffset);
+          visual.current?.jumpTo(point.line, point.column);
+        } else {
+          void jumpToSource({path: item.file, line: item.line, column: item.column}, 'visual', {
+            projectTarget: {text: projectDocument.text, offset: item.visualOffset}
+          });
+        }
+      },
+      focus() { (visualActive ? visual.current : code.current)?.focus(); },
+      runCommand(command) { (visualActive ? visual.current : code.current)?.runCommand(command); }
+    };
+  });
 
   const openCode = (line: number) => {
     const position = positionForOffset(visualLineOffset(visualValue, line));
@@ -153,8 +202,11 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
     const position = positionForOffset(offset);
     if (!position) return;
     visualLocation.current = position;
+    if (projection) onVisualOutlineOffsetChange?.(offset);
     if (position.path === props.path) handleCursorLineChange(position.line);
-    else if (activate && pendingFile.current !== position.path) void jumpToSource(position, 'visual');
+    else if (activate && pendingFile.current !== position.path) {
+      void jumpToSource(position, 'visual', {preserveScroll: true, projectTarget: {text: visualValue, offset}});
+    }
   };
 
   return <div className="document-editor">
@@ -170,12 +222,15 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
         </button> : <span className="document-mode-caption">Plain text</span>}
       </div>
     </div>
-    <div className="document-code" hidden={visualActive}><LatexEditor {...props} ref={code} onCursorLineChange={line => {if (!visualActive) handleCursorLineChange(line);}}/></div>
-    {isTex ? <div className="document-visual" hidden={!visualActive}><VisualEditor key={projection ? props.visualRoot : props.path} {...props} ref={visual}
-      path={projection ? props.visualRoot! : props.path} sourcePath={props.path} value={visualValue} layout={layout} toolbarHost={visualToolbarHost}
+    <div className="document-code" hidden={visualActive}><LatexEditor {...props} hidden={visualActive} ref={code} onCursorLineChange={line => {if (!visualActive) handleCursorLineChange(line);}}/></div>
+    {isTex ? <div className="document-visual" hidden={!visualActive}><VisualEditor key={props.visualRoot ?? props.path} {...props} ref={visual}
+      path={projection ? props.visualRoot! : props.path} sourcePath={props.path} value={visualValue} sourceValue={props.value} layout={layout} toolbarHost={visualToolbarHost}
+      projectSource={projection ? source => composeVisualProject(props.visualRoot!, new Map(projection.sources).set(props.path, source))?.text ?? null : undefined}
+      extractSource={projection ? next => editVisualProject(projection, next, props.path) : undefined}
       media={media} mediaEnabled={visualActive}
       mediaSourceAt={media && projection ? offset => projection.spans.find(span => span.start <= offset && offset < span.end)?.path ?? props.path : undefined}
       canEditRange={projection ? (from, to) => canEditVisualRange(projection, from, to, props.path) : undefined}
+      defaultInsertOffset={defaultInsertOffset}
       onChange={next => {
         if (!projection) {props.onChange(next); return;}
         if (projection.text !== visualValueRef.current) return false;
@@ -187,9 +242,9 @@ export const DocumentEditor = forwardRef<LatexEditorHandle, Props>(function Docu
         props.onChange(source);
       }}
       onOpenCode={openCode} onSourcePosition={(offset, activate) => {if (visualActive) recordVisualPosition(offset, activate);}}
-      onSyncToPdf={props.onSyncToPdf && (line => {
-        const position = positionForOffset(visualLineOffset(visualValue, line ?? 1));
-        if (position?.path === props.path) props.onSyncToPdf?.(position.line);
+      onSyncToPdf={props.onSyncToPdf && ((line, column) => {
+        const position = positionForOffset(visualLineOffset(visualValue, line ?? 1, column));
+        if (position) props.onSyncToPdf?.(position.line, column === undefined ? undefined : position.column, position.path);
       })}/></div> : null}
   </div>;
 });

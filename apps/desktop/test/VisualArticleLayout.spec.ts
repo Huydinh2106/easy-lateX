@@ -62,4 +62,12 @@ describe('one visual document across TeX files', () => {
     expect(editVisualProject(original, blank.text, 'sections/first.tex')).toBe('');
     expect(editVisualProject(blank, original.text, 'sections/first.tex')).toBe('Only paragraph.');
   });
+
+  it('expands included fragments with commented preamble commands and single-newline includes, and ignores commented layout switches', () => {
+    const singleLineRoot = '\\documentclass[a4paper]{article}\n\\begin{document}\n% \\twocolumn\nIntro line.\n\\input{chapter1}\n\\end{document}';
+    const fragment = '% \\usepackage{amsmath}\n\\section{Chapter 1}\nBody text.';
+    const projected = composeVisualProject('main.tex', new Map([['main.tex', singleLineRoot], ['chapter1.tex', fragment]]))!;
+    expect(projected.text).toContain('Body text.');
+    expect(readArticleLayout(singleLineRoot)).not.toBeNull();
+  });
 });

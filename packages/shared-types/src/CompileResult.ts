@@ -12,12 +12,19 @@ export interface CompileResult {
   success: boolean;
   cancelled: boolean;
   pdfUrl?: string;
+  compiledAt?: number;
   errors: Diagnostic[];
   warnings: Diagnostic[];
   duration: number;
   engine: LatexEngine;
   rootDocument: string;
   log: string;
+}
+
+export interface CachedCompileResult extends CompileResult {
+  compiledAt: number;
+  stale: boolean;
+  hasCover: boolean;
 }
 
 export interface CompileEvent {

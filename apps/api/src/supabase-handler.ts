@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Account } from '@easy-latex/shared-types';
+import type { AiGatewayService } from './ai/aiRoutes';
 import { ApiError, type CollaborationStore } from './store';
 import { ProjectUpdates } from './project-updates';
 import type { VerifyAccount } from './server';
@@ -8,6 +9,8 @@ export interface EmailSession { token: string; refreshToken: string; expiresAt: 
 export interface SupabaseEmailAuth {
   signUp: (input: { email: string; password: string; displayName?: string | undefined }) => Promise<EmailSession | { confirmationRequired: true; message?: string }>;
   signIn: (input: { email: string; password: string }) => Promise<EmailSession>;
+  startGoogle?: (input: { redirectTo: string; codeChallenge: string }) => Promise<{ url: string }>;
+  exchangeGoogle?: (input: { code: string; codeVerifier: string }) => Promise<EmailSession>;
   refresh: (refreshToken: string) => Promise<EmailSession>;
   resetPassword: (email: string, redirectTo?: string) => Promise<{ message?: string }>;
   updatePassword?: (accessToken: string, password: string) => Promise<{ ok: true }>;
@@ -17,6 +20,7 @@ export interface SupabaseHandlerOptions {
   basePath?: string;
   streamDurationMs?: number;
   auth?: SupabaseEmailAuth;
+  ai?: AiGatewayService;
 }
 type Updates = Pick<ProjectUpdates, 'start' | 'subscribe' | 'close'>;
 interface Context { request: Request; body: unknown; params: Record<string, string>; account?: Account; }
@@ -27,10 +31,12 @@ const directories = z.array(z.string().min(1).max(512)).max(1000);
 const files = z.array(z.object({ path: z.string().max(512), content: z.string().max(14 * 1024 * 1024), encoding: z.enum(['utf8', 'base64']).optional() })).max(1000);
 const text = z.string().max(5 * 1024 * 1024).refine(value => !value.includes('\0') && Buffer.byteLength(value) <= 5 * 1024 * 1024, 'File content is too large or contains null bytes');
 const email = z.email().trim().max(254);
-const recoveryRedirect = z.string().url().refine(value => {
+const loopbackRedirect = (pathname: RegExp) => z.string().max(512).url().refine(value => {
   const url = new URL(value);
-  return url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port && !url.username && !url.password && !url.search && !url.hash && /^\/auth\/recovery\/[a-f0-9]{48}$/.test(url.pathname);
-}, 'Invalid desktop recovery callback');
+  return url.protocol === 'http:' && url.hostname === '127.0.0.1' && !!url.port && !url.username && !url.password && !url.search && !url.hash && pathname.test(url.pathname);
+}, 'Invalid desktop callback');
+const recoveryRedirect = loopbackRedirect(/^\/auth\/recovery\/[a-f0-9]{48}$/);
+const googleRedirect = loopbackRedirect(/^\/auth\/callback\/[a-f0-9]{48}$/);
 const json = (value: unknown, status = 200): Response => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
 const maximumBodyBytes = 32 * 1024 * 1024;
 
@@ -57,7 +63,7 @@ async function body(request: Request): Promise<unknown> {
   try { return JSON.parse(new TextDecoder().decode(bytes)) as unknown; } catch { throw new ApiError(400, 'Invalid JSON'); }
 }
 
-/** Email-authenticated cloud source, resource and revision APIs. No Git dependency. */
+/** Supabase-authenticated cloud source, resource and revision APIs. */
 export function createSupabaseHandler(
   store: CollaborationStore,
   verify: VerifyAccount,
@@ -85,16 +91,44 @@ export function createSupabaseHandler(
   };
   const id = (context: Context) => z.object({ id: uuid }).parse(context.params).id;
   const auth = () => {
-    if (!options.auth) throw new ApiError(503, 'Email authentication is not configured');
+    if (!options.auth) throw new ApiError(503, 'Authentication is not configured');
     return options.auth;
   };
-  const publicRoutes = new Set(['/health', '/auth/confirmed', '/auth/signup', '/auth/login', '/auth/refresh', '/auth/reset-password']);
+  const publicRoutes = new Set(['/health', '/auth/confirmed', '/auth/signup', '/auth/login', '/auth/google/start', '/auth/google/exchange', '/auth/refresh', '/auth/reset-password', '/ai/status', '/ai/turn']);
   get('/health', () => ({ status: 'ok', collaboration: 'supabase', authentication: 'email' }));
+  get('/ai/status', context => {
+    if (!options.ai) {
+      return {
+        available: false,
+        tier: 'unavailable',
+        guestAllowed: false,
+        configuredProviders: [],
+        message: 'AI service is not configured on the backend yet.'
+      };
+    }
+    return options.ai.status(context.request);
+  });
+  post('/ai/turn', context => {
+    if (!options.ai) throw new ApiError(503, 'AI service is not configured on the backend yet.');
+    return options.ai.turn(context.request, context.body);
+  });
   get('/auth/confirmed', () => new Response('Your email is confirmed. You can return to Easy LaTeX and sign in.', {
     headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
   }));
   post('/auth/signup', context => auth().signUp(z.object({ email, password: z.string().min(8).max(1024), displayName: z.string().trim().min(1).max(100).optional() }).strict().parse(context.body)));
   post('/auth/login', context => auth().signIn(z.object({ email, password: z.string().min(1).max(1024) }).strict().parse(context.body)));
+  post('/auth/google/start', context => {
+    const input = z.object({redirectTo: googleRedirect, codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).strict().parse(context.body);
+    const start = auth().startGoogle;
+    if (!start) throw new ApiError(503, 'Google sign-in is not configured');
+    return start(input);
+  });
+  post('/auth/google/exchange', context => {
+    const input = z.object({code: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/), codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/)}).strict().parse(context.body);
+    const exchange = auth().exchangeGoogle;
+    if (!exchange) throw new ApiError(503, 'Google sign-in is not configured');
+    return exchange(input);
+  });
   post('/auth/refresh', context => auth().refresh(z.object({ refreshToken: z.string().min(1).max(8192) }).strict().parse(context.body).refreshToken));
   post('/auth/reset-password', context => {
     const input = z.object({ email, redirectTo: recoveryRedirect.optional() }).strict().parse(context.body);

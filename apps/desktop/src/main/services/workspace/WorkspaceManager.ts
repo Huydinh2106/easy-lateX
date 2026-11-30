@@ -2,7 +2,9 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import path from "node:path";
 import { dialog, type BrowserWindow } from "electron";
 import { findRootCandidates } from "@easy-latex/latex";
-import type { FileMutationResult, OpenProjectResult, Project, RecentProject } from "@easy-latex/shared-types";
+import type { CachedPdfCoverSource, FileMutationResult, OpenProjectResult, Project, RecentProject, SaveProjectCoverInput } from "@easy-latex/shared-types";
+import type { ArtifactRegistry } from "../compiler/ArtifactRegistry";
+import type { PreviewCacheManager } from "../compiler/PreviewCacheManager";
 import type { FileManager } from "../filesystem/FileManager";
 import type { FileWatcher } from "../filesystem/FileWatcher";
 import type { SettingsManager } from "../settings/SettingsManager";
@@ -37,7 +39,7 @@ Start writing here.
 \\end{document}
 `;
 
-const INITIAL_GITIGNORE = `.easy-latex/build/
+const INITIAL_GITIGNORE = `.easy-latex/
 *.aux
 *.fdb_latexmk
 *.fls
@@ -52,7 +54,9 @@ export class WorkspaceManager {
   constructor(
     private readonly files: FileManager,
     private readonly watcher: FileWatcher,
-    private readonly settings: SettingsManager
+    private readonly settings: SettingsManager,
+    private readonly previewCache?: PreviewCacheManager,
+    private readonly artifacts?: ArtifactRegistry
   ) {}
 
   async open(parent: BrowserWindow | null): Promise<OpenProjectResult | null> {
@@ -153,7 +157,17 @@ export class WorkspaceManager {
     const recentProjects = await this.settings.get("recentProjects");
     return Promise.all(recentProjects.map(async (workspacePath) => {
       const available = await stat(workspacePath).then((info) => info.isDirectory()).catch(() => false);
-      return { name: path.basename(workspacePath), workspacePath, available };
+      const summary = available && this.previewCache
+        ? await this.previewCache.getProjectSummary(workspacePath).catch(() => null)
+        : null;
+      return {
+        name: path.basename(workspacePath),
+        workspacePath,
+        available,
+        ...(summary?.coverUrl ? { coverUrl: summary.coverUrl } : {}),
+        ...(summary?.lastCompiledAt !== undefined ? { lastCompiledAt: summary.lastCompiledAt } : {}),
+        ...(summary?.hasCachedPdf ? { hasCachedPdf: true } : {})
+      };
     }));
   }
 
@@ -163,7 +177,36 @@ export class WorkspaceManager {
     const remembered = recentProjects.find((candidate) => this.pathKey(path.resolve(candidate)) === requested);
     if (!remembered) throw new Error("This folder is not in your recent projects");
     await this.settings.removeRecentProject(remembered);
+    await this.previewCache?.removeProject(remembered).catch(() => undefined);
     return this.recent();
+  }
+
+  async saveCover(input: SaveProjectCoverInput): Promise<string | null> {
+    if (!this.previewCache) return null;
+    const targetPath = await this.resolveAuthorizedProjectPath(input.workspacePath);
+    if (!targetPath) throw new Error("This folder is not an authorized project");
+    return this.previewCache.saveCover(targetPath, input.imageBytes, input.compiledAt);
+  }
+
+  async cachedPdfForCover(workspacePath: string): Promise<CachedPdfCoverSource | null> {
+    if (!this.previewCache || !this.artifacts) return null;
+    const targetPath = await this.resolveAuthorizedProjectPath(workspacePath);
+    if (!targetPath) throw new Error("This folder is not in your recent projects");
+    const cached = await this.previewCache.loadBuild(targetPath);
+    if (!cached) return null;
+    const pdfUrl = await this.artifacts.registerPdf(cached.pdfPath, path.dirname(cached.pdfPath));
+    return { pdfUrl, compiledAt: cached.compiledAt };
+  }
+
+  private async resolveAuthorizedProjectPath(workspacePath?: string): Promise<string | null> {
+    const currentPath = this.currentProject?.project.workspacePath;
+    if (!workspacePath) return currentPath ?? null;
+    const requested = this.pathKey(path.resolve(workspacePath));
+    if (currentPath && this.pathKey(path.resolve(currentPath)) === requested) {
+      return currentPath;
+    }
+    const recentProjects = await this.settings.get("recentProjects");
+    return recentProjects.find((candidate) => this.pathKey(path.resolve(candidate)) === requested) ?? null;
   }
 
   current(): OpenProjectResult | null {

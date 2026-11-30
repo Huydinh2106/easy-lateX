@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { AppSettings, Diagnostic } from "@easy-latex/shared-types";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import type { AiContextSnapshot, AppSettings, Diagnostic } from "@easy-latex/shared-types";
 import { PanelResizer } from "./PanelResizer";
 import { getPanelLayout } from "./panelLayout";
 import { PdfViewer, type PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { ProblemsPanel } from "../features/problems/ProblemsPanel";
-import { X } from "lucide-react";
 import { AiChatPanel } from "../features/ai/AiChatPanel";
+import { PreviewCompileControls, type CompileControls } from "../features/compile/PreviewCompileControls";
 import type { PreviewMode } from "../hooks/usePreviewPanel";
 
 export type PanelSettings = Pick<AppSettings, "explorerWidth" | "pdfWidth" | "problemsHeight">;
@@ -13,7 +13,7 @@ interface Props {
   toolbar: ReactNode;
   explorer: ReactNode;
   children: ReactNode;
-  status: ReactNode;
+  compile: CompileControls;
   overlay?: ReactNode;
   settings: PanelSettings;
   onResize(key: keyof PanelSettings, value: number, persist: boolean): void;
@@ -30,23 +30,33 @@ interface Props {
   log: string;
   onToggleProblems(): void;
   onSelectDiagnostic(diagnostic: Diagnostic): void;
+  aiContext?: AiContextSnapshot | undefined;
+  aiAccountId?: string | null | undefined;
+  aiAccountName?: string | null | undefined;
+  onAiBeforeSend?: (() => Promise<boolean> | boolean) | undefined;
+  onAiOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onAiSignIn?: (() => void) | undefined;
 }
 
 export function WorkspaceFrame(props: Props) {
   const layout = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({width: window.innerWidth, height: window.innerHeight - 74});
-  useEffect(() => {
-    if (!layout.current || typeof ResizeObserver === "undefined") return;
+  const [size, setSize] = useState(() => ({width: window.innerWidth, height: window.innerHeight}));
+  useLayoutEffect(() => {
+    const element = layout.current;
+    if (!element) return;
+    if (element.clientWidth && element.clientHeight) setSize({width: element.clientWidth, height: element.clientHeight});
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(([entry]) => {
       if (entry) setSize({width: entry.contentRect.width, height: entry.contentRect.height});
     });
-    observer.observe(layout.current);
+    observer.observe(element);
     return () => observer.disconnect();
   }, []);
   const panels = getPanelLayout(props.settings, size, props.pdfOpen);
   return <div className={`app-shell${props.pdfOpen ? " pdf-visible" : ""}${panels.pdfOverlay ? " pdf-overlay" : ""}${props.problemsOpen ? " problems-visible" : ""}`}
     style={{"--explorer-width": `${panels.explorerWidth}px`, "--pdf-width": `${panels.pdfWidth}px`, "--problems-height": `${panels.problemsHeight}px`} as CSSProperties}>
     {props.toolbar}
+    <div className="sr-only" role="status">{props.compile.event.message}</div>
     <div className="workspace-layout" ref={layout}>
       {props.explorer}
       <PanelResizer label="Resize project explorer" orientation="vertical" value={panels.explorerWidth} minimum={180} maximum={panels.explorerMaximum} defaultValue={232}
@@ -69,19 +79,17 @@ export function WorkspaceFrame(props: Props) {
               onClose={props.onClosePdf}
               onInverseSync={props.onInverseSync}
               jumpTarget={props.pdfJumpTarget}
+              toolbarAction={<PreviewCompileControls {...props.compile} />}
             />
           </div>
           <div className="preview-content preview-ai-content" hidden={props.previewMode !== "ai"}>
-            <header className="panel-heading">
-              <span>AI chat</span>
-              <button className="preview-close" type="button" onClick={props.onClosePdf} aria-label="Close preview panel" title="Close preview panel"><X /></button>
-            </header>
-            <AiChatPanel />
+            <AiChatPanel context={props.aiContext} accountId={props.aiAccountId} accountName={props.aiAccountName}
+              hidden={props.previewMode !== "ai"} onBeforeSend={props.onAiBeforeSend} onOpenFile={props.onAiOpenFile}
+              onSignIn={props.onAiSignIn} onClose={props.onClosePdf} />
           </div>
         </section>
       </> : null}
     </div>
-    {props.status}
     {props.overlay}
   </div>;
 }

@@ -7,8 +7,9 @@ filesystem and process access. LaTeX compilation runs inside a locked-down
 Docker container; no TeX distribution is installed on the host.
 
 Local projects do not require a web server, database, or cloud account. A normal
-local folder remains their source of truth. Cloud projects use email/password
-accounts in Supabase Auth and an API hosted on Supabase Edge Functions.
+local folder remains their source of truth. Cloud projects support sign-in with
+email/password or Google through Supabase Auth and use an API hosted on Supabase
+Edge Functions.
 Supabase PostgreSQL stores complete source and revision history, membership and
 edit leases; a private Supabase Storage bucket stores binary resources.
 
@@ -60,9 +61,9 @@ existing paths are never overwritten, and symbolic links are rejected. Files
 and folders can also be dropped from Finder, moved between project folders by
 dragging, and renamed or deleted from the right-click menu.
 
-For the active `.tex` file, the resizable File outline panel tracks parts,
-chapters, sections, and nested subsections while you type. Selecting an entry
-jumps directly to its source line in the editor.
+In Code mode, the File outline tracks headings in the active `.tex` file. In
+Visual mode, the Project outline follows the root document and its included
+files in reading order. Selecting a heading takes you to it in the editor.
 
 In Visual mode, choose **Formula** and then **Draw** or **Upload image** to
 convert one handwritten or printed equation to editable LaTeX. Review the
@@ -118,7 +119,7 @@ replaces outside local edits with the saved Supabase version before Edit is
 available. Easy LaTeX recovery drafts stay separate. Compilation still runs on
 the user's machine.
 
-Configure the public API URL and Supabase email delivery using
+Configure the public API URL, email delivery, and optional Google provider using
 [the Supabase Cloud guide](docs/SUPABASE_CLOUD.vi.md), then start the desktop with
 `npm run dev`. Build the Edge backend with `npm run supabase:build`. The current
 cloud installation starts fresh; importing projects from the older GitHub
@@ -147,7 +148,7 @@ Electron Main
                  | authenticated HTTPS / SSE
                  v
 Supabase Edge Function
-  +-- Supabase Auth (email/password)
+  +-- Supabase Auth (email/password or Google)
   +-- PostgreSQL (projects, source, revisions, members, leases)
   +-- Private Storage (binary resources)
 ```

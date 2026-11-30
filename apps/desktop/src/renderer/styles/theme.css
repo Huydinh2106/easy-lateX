@@ -61,6 +61,17 @@
 
   --shadow-whisper: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-popover: 0 2px 4px rgba(0, 0, 0, 0.05), 0 12px 28px rgba(0, 0, 0, 0.08);
+  --surface-canvas: radial-gradient(ellipse at 26% 0%, rgba(240, 242, 244, 0.88), transparent 66%), radial-gradient(ellipse at 98% 100%, #dce2ea, transparent 64%), linear-gradient(155deg, #e7ebef, #e1e6ea);
+  --surface-sidebar: linear-gradient(160deg, #fff, #f6f8fa 65%);
+  --surface-accent: linear-gradient(180deg, #087f60, var(--color-accent-hover));
+  --surface-segment-track: rgba(221, 227, 236, 0.55);
+  --color-surface-selected: #e9edf2;
+  --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 4px rgba(33, 48, 69, 0.08);
+  --shadow-raised: inset 0 1px 0 rgba(255, 255, 255, 0.82), 0 2px 4px rgba(33, 48, 69, 0.08), 0 12px 24px -14px rgba(33, 48, 69, 0.26);
+  --shadow-sidebar: inset 0 1px 0 #fff, 0 3px 8px rgba(33, 48, 69, 0.07), 3px 16px 34px -16px rgba(33, 48, 69, 0.31);
+  --shadow-accent: inset 0 1px 0 rgba(255, 255, 255, 0.23), 0 3px 8px rgba(6, 95, 70, 0.22);
+  --shadow-segment-track: inset 0 1px 2px rgba(33, 48, 69, 0.06);
+  --shadow-selected: 0 1px 3px rgba(33, 48, 69, 0.16);
 
   --duration-fast: 120ms;
   --duration-normal: 180ms;
@@ -69,14 +80,16 @@
   --font-sans: "Geist Variable", system-ui, "Segoe UI", sans-serif;
   --font-mono: "Geist Mono Variable", ui-monospace, "SFMono-Regular", Consolas, monospace;
 
-  --topbar-height: 49px;
-  --statusbar-height: 25px;
   --explorer-width: 232px;
   --pdf-width: 520px;
   --problems-height: 220px;
 }
 
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+}
 
 html,
 body,
@@ -102,6 +115,12 @@ input,
 textarea { font: inherit; }
 
 button { color: inherit; }
+
+:where(button, select, input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="color"]), summary, [role="button"]) {
+  border-radius: var(--radius-control);
+}
+
+textarea { border-radius: var(--radius-panel); }
 
 button:focus-visible,
 select:focus-visible,

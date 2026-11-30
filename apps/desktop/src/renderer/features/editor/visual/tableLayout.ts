@@ -153,6 +153,12 @@ function cellContent(text: string, from: number, to: number, column: number, col
 function endMath(text: string, from: number, delimiter: string): number {
   const close = delimiter === '\\(' ? '\\)' : delimiter;
   for (let at = from + delimiter.length; at < text.length; at++) {
+    if (text[at] === '%') {
+      const newline = text.indexOf('\n', at);
+      if (newline < 0) return -1;
+      at = newline;
+      continue;
+    }
     if (text.startsWith(close, at)) return at + close.length;
     if (text[at] === '\\') at++;
   }
@@ -250,9 +256,17 @@ export function parseVisualTable(text: string): VisualTableLayout | null {
       continue;
     }
     if (['begin', '[', 'cline', 'cmidrule', 'multirow', 'verb', 'verb*', 'cr', 'noalign'].includes(name)) return null;
-    const argument = skipSpace(text, after);
-    at = text[argument] === '[' ? groupEnd(text, argument, '[', ']') : after;
-    if (at < 0) return null;
+    if (/^[a-zA-Z@]+\*?$/.test(name)) {
+      const argument = skipSpace(text, after);
+      if (text[argument] === '[') {
+        const closed = groupEnd(text, argument, '[', ']');
+        if (closed > 0 && !/(?:^|[^\\])(?:\\\\)*&|\\\\|\\end\s*\{/.test(text.slice(argument + 1, closed - 1))) {
+          at = closed;
+          continue;
+        }
+      }
+    }
+    at = after;
   }
   return null;
 }

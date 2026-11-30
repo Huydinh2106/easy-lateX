@@ -6,15 +6,15 @@ import type {
   Diagnostic,
   FileContent,
   FileEntry,
-  GitStatus,
   LatexEngine,
   OpenProjectResult,
   RecentProject,
   SyncTeXInverseInput
 } from "@easy-latex/shared-types";
-import type { SaveState } from "../features/compile/CompileToolbar";
+import type { SaveState } from "../components/SaveStatus";
 import { preserveLastPdf } from "../features/compile/preserveCompileResult";
 import type { PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
+import { renderPdfCover } from "../features/pdf/renderPdfCover";
 import { usePreviewPanel } from "./usePreviewPanel";
 
 const idleCompileEvent: CompileEvent = { phase: "idle", message: "Ready to compile" };
@@ -61,7 +61,6 @@ export function useWorkspaceController() {
   const [compileEvent, setCompileEvent] = useState<CompileEvent>(idleCompileEvent);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
-  const [git, setGit] = useState<GitStatus>({ available: true, isRepository: false });
   const { pdfOpen, setPdfOpen, previewMode, setPreviewMode } = usePreviewPanel();
   const [pdfStale, setPdfStale] = useState(false);
   const [problemsOpen, setProblemsOpen] = useState(false);
@@ -72,15 +71,44 @@ export function useWorkspaceController() {
   const activeFileRef = useRef<FileContent | null>(null);
   const contentRef = useRef("");
   const dirtyRef = useRef(false);
+  const savingRef = useRef<{ path: string; content: string } | null>(null);
+  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
+  const agentMutatedPathsRef = useRef<Map<string, number>>(new Map());
   const loadingSequence = useRef(0);
+  const watcherSequence = useRef(0);
   const projectGeneration = useRef(0);
   const buildSequence = useRef(0);
   const previewGeneration = useRef(0);
   const navigationSequence = useRef(0);
   const compileResultRef = useRef<CompileResult | null>(null);
   const activeCompilation = useRef<{ project: number; build: number } | null>(null);
+  const pendingCoverSave = useRef<Promise<void> | null>(null);
   activeFileRef.current = activeFile;
   contentRef.current = content;
+
+  const setProjectCoverUrl = useCallback((workspacePath: string, coverUrl: string): void => {
+    setRecentProjects((previous) => previous.map((project) => (
+      project.workspacePath === workspacePath ? { ...project, coverUrl } : project
+    )));
+  }, []);
+
+  const captureProjectCover = useCallback((workspacePath: string, pdfUrl: string, compiledAt?: number): void => {
+    if (typeof window.desktop.project.saveCover !== "function") return;
+    const task = (async () => {
+      const imageBytes = await renderPdfCover(pdfUrl);
+      if (!imageBytes || imageBytes.byteLength === 0) return;
+      const coverUrl = await window.desktop.project.saveCover({
+        workspacePath,
+        imageBytes,
+        ...(compiledAt !== undefined ? { compiledAt } : {})
+      });
+      if (coverUrl) setProjectCoverUrl(workspacePath, coverUrl);
+    })().catch(() => undefined);
+    const tracked = task.finally(() => {
+      if (pendingCoverSave.current === tracked) pendingCoverSave.current = null;
+    });
+    pendingCoverSave.current = tracked;
+  }, [setProjectCoverUrl]);
 
   const resetPreview = useCallback(() => {
     compileResultRef.current = null;
@@ -118,25 +146,58 @@ export function useWorkspaceController() {
     return loaded;
   }, []);
 
-  const save = useCallback(async (): Promise<boolean> => {
-    const file = activeFileRef.current;
-    if (!file || !dirtyRef.current) return true;
-    setSaveState("saving");
-    try {
-      const result = await window.desktop.file.write({ path: file.path, content: contentRef.current, expectedModifiedAt: file.modifiedAt });
-      const next = { ...file, modifiedAt: result.modifiedAt, size: result.size, content: contentRef.current };
-      setActiveFile(next);
-      activeFileRef.current = next;
-      dirtyRef.current = false;
-      setSaveState("saved");
-      await refreshFiles();
-      return true;
-    } catch (caught) {
-      const message = readableError(caught, "Could not save the file");
-      setError(message);
-      setSaveState(/changed on disk/i.test(message) ? "conflict" : "failed");
-      return false;
-    }
+  const save = useCallback((): Promise<boolean> => {
+    const pending = inFlightSaveRef.current;
+    if (!pending && (!activeFileRef.current || !dirtyRef.current)) return Promise.resolve(true);
+    const generation = projectGeneration.current;
+    const loadSeq = loadingSequence.current;
+    const queuedPath = activeFileRef.current?.path;
+
+    const execute = async (): Promise<boolean> => {
+      if (pending) {
+        const previousOk = await pending;
+        if (!previousOk) return false;
+      }
+      if (generation !== projectGeneration.current || loadSeq !== loadingSequence.current) return false;
+      const file = activeFileRef.current;
+      if (!file || (queuedPath && file.path !== queuedPath)) return false;
+      if (!dirtyRef.current) return true;
+      const savedContent = contentRef.current;
+      savingRef.current = { path: file.path, content: savedContent };
+      setSaveState("saving");
+      try {
+        const result = await window.desktop.file.write({ path: file.path, content: savedContent, expectedModifiedAt: file.modifiedAt });
+        const next = { ...file, modifiedAt: result.modifiedAt, size: result.size, content: savedContent };
+        if (activeFileRef.current?.path === file.path && generation === projectGeneration.current && loadSeq === loadingSequence.current) {
+          setActiveFile(next);
+          activeFileRef.current = next;
+          if (contentRef.current === savedContent) {
+            dirtyRef.current = false;
+            setSaveState("saved");
+          } else {
+            dirtyRef.current = true;
+            setSaveState("modified");
+          }
+        }
+        await refreshFiles();
+        return true;
+      } catch (caught) {
+        const message = readableError(caught, "Could not save the file");
+        setError(message);
+        setSaveState(/changed on disk/i.test(message) ? "conflict" : "failed");
+        return false;
+      } finally {
+        if (savingRef.current?.path === file.path && savingRef.current.content === savedContent) {
+          savingRef.current = null;
+        }
+      }
+    };
+
+    const current = execute().finally(() => {
+      if (inFlightSaveRef.current === current) inFlightSaveRef.current = null;
+    });
+    inFlightSaveRef.current = current;
+    return current;
   }, [refreshFiles]);
 
   const openFile = useCallback(async (filePath: string): Promise<boolean> => {
@@ -172,15 +233,25 @@ export function useWorkspaceController() {
     if (generation !== projectGeneration.current) return;
     setCompileEvent(idleCompileEvent);
     setError(null);
-    const [gitStatus, loadedSettings] = await Promise.all([
-      window.desktop.git.status(),
+    const [loadedSettings, cachedBuild] = await Promise.all([
       window.desktop.settings.all(),
+      typeof window.desktop.compiler.cached === "function"
+        ? window.desktop.compiler.cached().catch(() => null)
+        : Promise.resolve(null),
       refreshRecentProjects()
     ]);
     if (generation !== projectGeneration.current) return;
-    setGit(gitStatus);
     setSettings(loadedSettings);
-  }, [loadFile, refreshFiles, refreshRecentProjects, resetPreview, setPreviewMode]);
+    if (cachedBuild?.pdfUrl) {
+      compileResultRef.current = cachedBuild;
+      setCompileResult(cachedBuild);
+      setPdfStale(cachedBuild.stale);
+      setPdfOpen(true);
+      if (!cachedBuild.hasCover) {
+        captureProjectCover(result.project.workspacePath, cachedBuild.pdfUrl, cachedBuild.compiledAt);
+      }
+    }
+  }, [captureProjectCover, loadFile, refreshFiles, refreshRecentProjects, resetPreview, setPdfOpen, setPreviewMode]);
 
   const openProject = useCallback(async (): Promise<void> => {
     if (dirtyRef.current && !await save()) return;
@@ -254,8 +325,14 @@ export function useWorkspaceController() {
     setPdfOpen(false);
     setProblemsOpen(false);
     setError(null);
+    if (pendingCoverSave.current) {
+      await Promise.race([
+        pendingCoverSave.current,
+        new Promise<void>((resolve) => { setTimeout(resolve, 600); })
+      ]);
+    }
     await refreshRecentProjects().catch((caught: unknown) => setError(readableError(caught, "Could not refresh recent projects")));
-  }, [compileEvent.phase, refreshRecentProjects, save, resetPreview]);
+  }, [compileEvent.phase, refreshRecentProjects, save, resetPreview, setPdfOpen]);
 
   const forgetRecentProject = useCallback(async (workspacePath: string): Promise<void> => {
     try {
@@ -286,13 +363,153 @@ export function useWorkspaceController() {
     void refreshFiles().catch(() => undefined);
     const current = activeFileRef.current;
     if (!current || (event.path && event.path !== current.path)) return;
-    if (dirtyRef.current) {
-      setSaveState("conflict");
-      setError("The active file changed on disk. Your unsaved editor content was preserved.");
-      return;
-    }
-    void loadFile(current.path).catch(() => undefined);
-  }), [loadFile, projectResult, refreshFiles]);
+    const generation = projectGeneration.current;
+    const openSequence = loadingSequence.current;
+    const sequence = ++watcherSequence.current;
+    const targetPath = current.path;
+    void window.desktop.file.read(targetPath).then((loaded) => {
+      if (generation !== projectGeneration.current || openSequence !== loadingSequence.current || sequence !== watcherSequence.current) return;
+      const active = activeFileRef.current;
+      if (!active || active.path !== targetPath) return;
+      // Ignore self-write watcher echoes so saving followed immediately by Undo/typing never triggers a false conflict or overwrites unsaved edits.
+      if (Math.abs(loaded.modifiedAt - active.modifiedAt) <= 0.5 && loaded.content === active.content) return;
+      if (savingRef.current?.path === targetPath && loaded.content === savingRef.current.content) return;
+      const agentMutatedAt = agentMutatedPathsRef.current.get(targetPath);
+      const isRecentAgentMutation = agentMutatedAt !== undefined && Date.now() - agentMutatedAt < 3000;
+      if (dirtyRef.current && !isRecentAgentMutation) {
+        setSaveState("conflict");
+        setError("The active file changed on disk. Your unsaved editor content was preserved.");
+        return;
+      }
+      setActiveFile(loaded);
+      activeFileRef.current = loaded;
+      setContent(loaded.content);
+      contentRef.current = loaded.content;
+      dirtyRef.current = false;
+      setSaveState("saved");
+      setError(null);
+    }).catch(() => undefined);
+  }), [projectResult, refreshFiles]);
+
+  useEffect(() => {
+    const aiApi = window.desktop.ai;
+    if (!aiApi?.onEvent) return undefined;
+    return aiApi.onEvent((event) => {
+      if (!projectResult) return;
+      const generation = projectGeneration.current;
+      const now = Date.now();
+
+      if (event.type === "file-mutated") {
+        const { mutation, projectConfig } = event;
+        agentMutatedPathsRef.current.set(mutation.path, now);
+        if (mutation.oldPath) agentMutatedPathsRef.current.set(mutation.oldPath, now);
+        void refreshFiles().catch(() => undefined);
+        setPdfStale(Boolean(compileResultRef.current?.pdfUrl));
+
+        if (projectConfig?.compilerEngine) {
+          setSettings((previous) => ({ ...previous, compilerEngine: projectConfig.compilerEngine! }));
+        }
+        if (projectConfig?.rootDocument !== undefined || mutation.kind === "renamed" || mutation.kind === "deleted") {
+          void window.desktop.project.current().then((current) => {
+            if (current && generation === projectGeneration.current) setProjectResult(current);
+          }).catch(() => undefined);
+        }
+
+        const current = activeFileRef.current;
+        if (mutation.kind === "modified" || mutation.kind === "created") {
+          if (current && current.path === mutation.path) {
+            if (typeof mutation.content === "string") {
+              const updated: FileContent = {
+                path: current.path,
+                content: mutation.content,
+                modifiedAt: mutation.modifiedAt ?? current.modifiedAt,
+                size: mutation.size ?? mutation.content.length
+              };
+              setActiveFile(updated);
+              activeFileRef.current = updated;
+              setContent(updated.content);
+              contentRef.current = updated.content;
+              dirtyRef.current = false;
+              setSaveState("saved");
+              setError(null);
+            } else {
+              void loadFile(mutation.path).catch(() => undefined);
+            }
+          }
+        } else if (mutation.kind === "renamed" && mutation.oldPath) {
+          if (current && isSameOrDescendant(current.path, mutation.oldPath)) {
+            const nextPath = remapDescendantPath(current.path, mutation.oldPath, mutation.path);
+            if (EDITABLE_FILE_PATTERN.test(nextPath)) {
+              void loadFile(nextPath).catch(() => undefined);
+            } else {
+              loadingSequence.current += 1;
+              activeFileRef.current = null;
+              contentRef.current = "";
+              dirtyRef.current = false;
+              setActiveFile(null);
+              setContent("");
+              setSaveState("saved");
+            }
+          }
+        } else if (mutation.kind === "deleted") {
+          if (current && isSameOrDescendant(current.path, mutation.path)) {
+            loadingSequence.current += 1;
+            activeFileRef.current = null;
+            contentRef.current = "";
+            dirtyRef.current = false;
+            setActiveFile(null);
+            setContent("");
+            setSaveState("saved");
+          }
+        }
+        return;
+      }
+
+      if (event.type === "checkpoint-reverted") {
+        const { result } = event;
+        for (const p of result.restoredPaths) agentMutatedPathsRef.current.set(p, now);
+        for (const p of result.removedPaths) agentMutatedPathsRef.current.set(p, now);
+        void refreshFiles().catch(() => undefined);
+        setPdfStale(Boolean(compileResultRef.current?.pdfUrl));
+
+        if (result.compilerEngine) {
+          setSettings((previous) => ({ ...previous, compilerEngine: result.compilerEngine! }));
+        }
+        void window.desktop.project.current().then((current) => {
+          if (current && generation === projectGeneration.current) setProjectResult(current);
+        }).catch(() => undefined);
+
+        const current = activeFileRef.current;
+        if (current) {
+          const activeWasRemoved = result.removedPaths.some((removed) => isSameOrDescendant(current.path, removed));
+          if (activeWasRemoved) {
+            if (result.rootDocument && result.rootDocument !== current.path && EDITABLE_FILE_PATTERN.test(result.rootDocument)) {
+              void loadFile(result.rootDocument).catch(() => {
+                if (generation !== projectGeneration.current) return;
+                loadingSequence.current += 1;
+                activeFileRef.current = null;
+                contentRef.current = "";
+                dirtyRef.current = false;
+                setActiveFile(null);
+                setContent("");
+                setSaveState("saved");
+              });
+            } else {
+              loadingSequence.current += 1;
+              activeFileRef.current = null;
+              contentRef.current = "";
+              dirtyRef.current = false;
+              setActiveFile(null);
+              setContent("");
+              setSaveState("saved");
+            }
+          } else if (result.restoredPaths.includes(current.path)) {
+            void loadFile(current.path).catch(() => undefined);
+          }
+        }
+      }
+    });
+  }, [loadFile, projectResult, refreshFiles]);
 
   const changeContent = useCallback((value: string): void => {
     setContent(value);
@@ -305,7 +522,7 @@ export function useWorkspaceController() {
 
   const compile = useCallback(async (): Promise<void> => {
     if (!projectResult?.project.rootDocument) {
-      setError("Choose a root .tex document before compiling");
+      setError("Right-click a .tex file in the project tree and select Set as Main Document before compiling.");
       return;
     }
     const generation = projectGeneration.current;
@@ -331,13 +548,16 @@ export function useWorkspaceController() {
       setCompileResult(next);
       setPdfStale(Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current)));
       setProblemsOpen(result.errors.length > 0 || result.warnings.length > 0);
+      if (result.pdfUrl) {
+        captureProjectCover(projectResult.project.workspacePath, result.pdfUrl, result.compiledAt);
+      }
     } catch (caught) {
       if (generation !== projectGeneration.current || build !== buildSequence.current) return;
       const message = readableError(caught, "Compilation could not start");
       setError(message);
       setCompileEvent({ phase: "failed", message });
     } finally { if (activeCompilation.current === compilation) activeCompilation.current = null; }
-  }, [projectResult, save, settings.compilerEngine]);
+  }, [captureProjectCover, projectResult, save, setPdfOpen, settings.compilerEngine]);
 
   const cancelCompile = useCallback(async (): Promise<void> => {
     try { await window.desktop.compiler.cancel(); }
@@ -345,11 +565,14 @@ export function useWorkspaceController() {
   }, []);
 
   const setRoot = useCallback(async (rootDocument: string): Promise<void> => {
+    const generation = projectGeneration.current;
+    setError(null);
     try {
       const project = await window.desktop.project.setRoot(rootDocument);
-      setProjectResult((current) => current ? { ...current, project } : current);
+      if (generation !== projectGeneration.current) return;
+      setProjectResult((current) => current?.project.workspacePath === project.workspacePath ? { ...current, project } : current);
     } catch (caught) {
-      setError(readableError(caught, "Could not set the root document"));
+      if (generation === projectGeneration.current) setError(readableError(caught, "Could not set the main document"));
     }
   }, []);
 
@@ -497,9 +720,16 @@ export function useWorkspaceController() {
     setJumpTarget({ path: match.path, line: diagnostic.line, ...(diagnostic.column ? { column: diagnostic.column } : {}), nonce: Date.now() });
   }, [files, openFile]);
 
-  const syncToPdf = useCallback(async (line?: number, column?: number): Promise<void> => {
-    const file = activeFileRef.current;
-    if (!file) {
+  const openFileAtLine = useCallback(async (filePath: string, line?: number): Promise<void> => {
+    if (!await openFile(filePath)) return;
+    if (line !== undefined && line >= 1) {
+      setJumpTarget({ path: filePath, line, nonce: Date.now() });
+    }
+  }, [openFile]);
+
+  const syncToPdf = useCallback(async (line?: number, column?: number, file?: string): Promise<void> => {
+    const activePath = activeFileRef.current?.path;
+    if (!activePath) {
       setError("Open a LaTeX source file to jump to PDF");
       return;
     }
@@ -511,18 +741,18 @@ export function useWorkspaceController() {
     try {
       const result = await window.desktop.synctex.forward({
         pdfUrl,
-        file: file.path,
+        file: file ?? activePath,
         line: targetLine,
         ...(column !== undefined ? { column } : {})
       });
-      if (generation !== projectGeneration.current || preview !== previewGeneration.current || navigation !== navigationSequence.current || pdfUrl !== compileResultRef.current?.pdfUrl || file.path !== activeFileRef.current?.path) return;
+      if (generation !== projectGeneration.current || preview !== previewGeneration.current || navigation !== navigationSequence.current || pdfUrl !== compileResultRef.current?.pdfUrl || activePath !== activeFileRef.current?.path) return;
       if (result.available && result.page && result.x !== undefined && result.y !== undefined) {
         setPdfOpen(true);
         setPdfJumpTarget({
           page: result.page,
           x: result.x,
           y: result.y,
-          nonce: Date.now()
+          nonce: navigation
         });
       } else if (result.reason) {
         setError(result.reason);
@@ -567,13 +797,11 @@ export function useWorkspaceController() {
   }, [files, openFile]);
 
   const diagnostics = useMemo(() => compileResult ? [...compileResult.errors, ...compileResult.warnings] : [], [compileResult]);
-  const texFiles = useMemo(() => files.filter((entry) => entry.kind === "file" && entry.path.toLowerCase().endsWith(".tex")), [files]);
 
   return {
     projectResult,
     recentProjects,
     files,
-    texFiles,
     activeFile,
     content,
     saveState,
@@ -581,7 +809,6 @@ export function useWorkspaceController() {
     compileResult,
     diagnostics,
     settings,
-    git,
     pdfOpen,
     previewMode,
     setPreviewMode,
@@ -597,6 +824,7 @@ export function useWorkspaceController() {
     forgetRecentProject,
     showProjects,
     openFile,
+    openFileAtLine,
     createFile,
     createDirectory,
     movePath,
@@ -617,6 +845,7 @@ export function useWorkspaceController() {
     setPdfJumpTarget,
     setPdfOpen,
     setProblemsOpen,
+    setProjectCoverUrl,
     clearError: () => setError(null)
   };
 }

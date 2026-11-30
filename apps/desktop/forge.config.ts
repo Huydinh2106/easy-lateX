@@ -8,6 +8,8 @@ import { cp, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { normalizeApiUrl } from './src/main/services/account/ApiConfiguration';
 
+const nativeIcon = path.resolve(__dirname, "resources/app-icon");
+
 let releaseConfiguration=path.resolve(__dirname,'resources/desktop-config.json');
 if(process.env.EASY_LATEX_RELEASE_API_URL){
   releaseConfiguration=path.resolve(__dirname,'../../.local/desktop-release/desktop-config.json');
@@ -17,6 +19,7 @@ if(process.env.EASY_LATEX_RELEASE_API_URL){
 
 const config: ForgeConfig = {
   packagerConfig: {
+    icon: nativeIcon,
     asar: { unpack: '**/node_modules/onnxruntime-node/bin/**/*' },
     // Sign after Packager has finalized Info.plist and ASAR integrity. The fuse
     // plugin's early arm64 ad-hoc signature is otherwise invalidated later.
@@ -27,7 +30,7 @@ const config: ForgeConfig = {
           // Hardened runtime requires a shared Developer ID team for dylibs.
           // Ad-hoc local builds have no team; signed releases keep the default.
           optionsForFile: () => ({ hardenedRuntime: false }) },
-    extraResource: [releaseConfiguration,path.resolve(__dirname,'resources/licenses'),path.join(path.dirname(createRequire(__filename).resolve('dugite/package.json')),'git')],
+    extraResource: [releaseConfiguration,`${nativeIcon}.png`,path.resolve(__dirname,'resources/licenses'),path.join(path.dirname(createRequire(__filename).resolve('dugite/package.json')),'git')],
     executableName: "easy-latex",
     name: "Easy LaTeX"
   },
@@ -53,9 +56,9 @@ const config: ForgeConfig = {
     }
   },
   makers: [
-    { name: "@electron-forge/maker-squirrel", config: { name: "easy_latex" } },
+    { name: "@electron-forge/maker-squirrel", config: { name: "easy_latex", setupIcon: `${nativeIcon}.ico` } },
     { name: "@electron-forge/maker-zip", platforms: ["darwin"], config: {} },
-    { name: "@electron-forge/maker-deb", config: {} }
+    { name: "@electron-forge/maker-deb", config: { options: { icon: path.resolve(__dirname, "src/renderer/assets/easy-latex-icon.svg") } } }
   ],
   plugins: [
     new VitePlugin({

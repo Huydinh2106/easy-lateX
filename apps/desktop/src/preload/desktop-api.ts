@@ -1,5 +1,5 @@
 import { ipcRenderer, webUtils } from "electron";
-import type { CompileEvent, CompileOptions, DesktopApi, FileChangeEvent, ProjectUpdateEvent } from "@easy-latex/shared-types";
+import type { AiRunEvent, CompileEvent, CompileOptions, DesktopApi, FileChangeEvent } from "@easy-latex/shared-types";
 
 const channels = {
   projectOpen: "project:open",
@@ -10,6 +10,8 @@ const channels = {
   projectForgetRecent: "project:forget-recent",
   projectCurrent: "project:current",
   projectSetRoot: "project:set-root",
+  projectSaveCover: "project:save-cover",
+  projectCachedPdfForCover: "project:cached-pdf-for-cover",
   fileList: "file:list",
   fileRead: "file:read",
   fileWrite: "file:write",
@@ -22,6 +24,7 @@ const channels = {
   fileImportDropped: "file:import-dropped",
   fileChanged: "file:changed",
   compilerBuild: "compiler:build",
+  compilerCached: "compiler:cached",
   compilerCancel: "compiler:cancel",
   compilerEvent: "compiler:event",
   formulaRecognize: "formula:recognize",
@@ -30,6 +33,16 @@ const channels = {
   synctexForward: "synctex:forward",
   synctexInverse: "synctex:inverse",
   gitStatus: "git:status",
+  aiStatus: "ai:status",
+  aiSessionList: "ai:session-list",
+  aiSessionGet: "ai:session-get",
+  aiSessionCreate: "ai:session-create",
+  aiSessionDelete: "ai:session-delete",
+  aiSend: "ai:send",
+  aiCancel: "ai:cancel",
+  aiApprovalResolve: "ai:approval-resolve",
+  aiCheckpointRevert: "ai:checkpoint-revert",
+  aiEvent: "ai:event",
   settingsAll: "settings:all",
   settingsGet: "settings:get",
   settingsSet: "settings:set"
@@ -40,54 +53,12 @@ export const desktopApi: DesktopApi = {
     state: () => ipcRenderer.invoke("account:action", "state"),
     configure: url => ipcRenderer.invoke('account:action', 'configure', url),
     signIn: input => ipcRenderer.invoke("account:action", "signIn", input),
+    signInWithGoogle: () => ipcRenderer.invoke("account:action", "signInWithGoogle"),
     signUp: input => ipcRenderer.invoke("account:action", "signUp", input),
     resetPassword: email => ipcRenderer.invoke("account:action", "resetPassword", email),
     updatePassword: password => ipcRenderer.invoke("account:action", "updatePassword", password),
     cancel: () => ipcRenderer.invoke("account:action", "cancel"),
     signOut: () => ipcRenderer.invoke("account:action", "signOut")
-  },
-  collaboration: {
-    legacyConfirmation: email => ipcRenderer.invoke('collaboration:action','legacyConfirmation',email),
-    linkLegacy: (email,code) => ipcRenderer.invoke('collaboration:action','linkLegacy',{email,code}),
-    legacyProjects: () => ipcRenderer.invoke('collaboration:action','legacyProjects'),
-    migrateLegacy: projectId => ipcRenderer.invoke('collaboration:action','migrateLegacy',projectId),
-    onProjectUpdate(projectId,callback) {
-      const subscriptionId=crypto.randomUUID();
-      let active=true;
-      const listener=(_event:Electron.IpcRendererEvent,payload:{subscriptionId:string;update:ProjectUpdateEvent})=>{
-        if(active&&payload.subscriptionId===subscriptionId&&payload.update.projectId===projectId)callback(payload.update);
-      };
-      ipcRenderer.on('collaboration:update',listener);
-      void ipcRenderer.invoke('collaboration:action','watchProject',{projectId,subscriptionId}).catch(()=>{if(active)callback({projectId,type:'disconnected'});});
-      return()=>{active=false;ipcRenderer.removeListener('collaboration:update',listener);void ipcRenderer.invoke('collaboration:action','unwatchProject',subscriptionId).catch(()=>undefined);};
-    },
-    links: () => ipcRenderer.invoke("collaboration:action", "links"),
-    importProject: () => ipcRenderer.invoke("collaboration:action", "importProject"),
-    shareCurrentProject: () => ipcRenderer.invoke("collaboration:action", "shareCurrentProject"),
-    projects: () => ipcRenderer.invoke("collaboration:action", "projects"),
-    create: input => ipcRenderer.invoke("collaboration:action", "create", input),
-    files: projectId => ipcRenderer.invoke("collaboration:action", "files", projectId),
-    snapshot: projectId => ipcRenderer.invoke("collaboration:action", "snapshot", projectId),
-    createFile: (projectId, path) => ipcRenderer.invoke("collaboration:action", "createFile", {projectId, path}),
-    directories: projectId => ipcRenderer.invoke("collaboration:action", "directories", projectId),
-    createDirectory: (projectId, path) => ipcRenderer.invoke("collaboration:action", "createDirectory", {projectId, path}),
-    importFiles: (projectId, destinationDirectory) => ipcRenderer.invoke("collaboration:action", "importFiles", {projectId, destinationDirectory}),
-    importFolder: (projectId, destinationDirectory) => ipcRenderer.invoke("collaboration:action", "importFolder", {projectId, destinationDirectory}),
-    importDropped: (projectId, sourcePaths, destinationDirectory) => ipcRenderer.invoke("collaboration:action", "importDropped", {projectId, sourcePaths, destinationDirectory}),
-    acquire: fileId => ipcRenderer.invoke("collaboration:action", "acquire", fileId),
-    renew: (fileId, token) => ipcRenderer.invoke("collaboration:action", "renew", {fileId, token}),
-    done: input => ipcRenderer.invoke("collaboration:action", "done", input),
-    release: (fileId, token) => ipcRenderer.invoke("collaboration:action", "release", {fileId, token}),
-    history: fileId => ipcRenderer.invoke("collaboration:action", "history", fileId),
-    invite: (projectId, email, role) => ipcRenderer.invoke("collaboration:action", "invite", {projectId, email, role}),
-    invitations: () => ipcRenderer.invoke("collaboration:action", "invitations"),
-    accept: invitationId => ipcRenderer.invoke("collaboration:action", "accept", invitationId),
-    saveDraft: (projectId, path, content, baseVersion) => ipcRenderer.invoke("collaboration:action", "saveDraft", {projectId, path, content, baseVersion}),
-    draft: (projectId, path) => ipcRenderer.invoke("collaboration:action", "draft", {projectId, path}),
-    clearDraft: (projectId, path) => ipcRenderer.invoke("collaboration:action", "clearDraft", {projectId, path}),
-    cancelCompile: () => ipcRenderer.invoke("collaboration:action", "cancelCompile"),
-    forwardSync: (projectId, pdfUrl, input) => ipcRenderer.invoke("collaboration:action", "forwardSync", {projectId, pdfUrl, input}),
-    compile: (projectId, files, rootDocument, engine) => ipcRenderer.invoke("collaboration:action", "compile", {projectId, files, rootDocument, engine})
   },
   project: {
     open: () => ipcRenderer.invoke(channels.projectOpen),
@@ -97,7 +68,9 @@ export const desktopApi: DesktopApi = {
     recent: () => ipcRenderer.invoke(channels.projectRecent),
     forgetRecent: (workspacePath) => ipcRenderer.invoke(channels.projectForgetRecent, workspacePath),
     current: () => ipcRenderer.invoke(channels.projectCurrent),
-    setRoot: (rootDocument) => ipcRenderer.invoke(channels.projectSetRoot, rootDocument)
+    setRoot: (rootDocument) => ipcRenderer.invoke(channels.projectSetRoot, rootDocument),
+    saveCover: (input) => ipcRenderer.invoke(channels.projectSaveCover, input),
+    cachedPdfForCover: (workspacePath) => ipcRenderer.invoke(channels.projectCachedPdfForCover, workspacePath)
   },
   file: {
     list: () => ipcRenderer.invoke(channels.fileList),
@@ -119,6 +92,7 @@ export const desktopApi: DesktopApi = {
   },
   compiler: {
     build: (options?: CompileOptions) => ipcRenderer.invoke(channels.compilerBuild, options),
+    cached: () => ipcRenderer.invoke(channels.compilerCached),
     cancel: () => ipcRenderer.invoke(channels.compilerCancel),
     onEvent(callback) {
       const listener = (_event: Electron.IpcRendererEvent, value: CompileEvent): void => callback(value);
@@ -139,6 +113,28 @@ export const desktopApi: DesktopApi = {
   },
   git: {
     status: () => ipcRenderer.invoke(channels.gitStatus)
+  },
+  ai: {
+    status: () => ipcRenderer.invoke(channels.aiStatus),
+    listSessions: (scope) => ipcRenderer.invoke(channels.aiSessionList, scope),
+    getSession: (scope, sessionId) => ipcRenderer.invoke(channels.aiSessionGet, { scope, sessionId }),
+    createSession: (scope) => ipcRenderer.invoke(channels.aiSessionCreate, scope),
+    deleteSession: (scope, sessionId) => ipcRenderer.invoke(channels.aiSessionDelete, { scope, sessionId }),
+    sendMessage: (input) => ipcRenderer.invoke(channels.aiSend, input),
+    cancelRun: (runId) => ipcRenderer.invoke(channels.aiCancel, runId),
+    resolveApproval: (input) => ipcRenderer.invoke(channels.aiApprovalResolve, input),
+    revertCheckpoint: (scope, turnId, sessionId, messageId) =>
+      ipcRenderer.invoke(channels.aiCheckpointRevert, {
+        scope,
+        turnId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(messageId !== undefined ? { messageId } : {})
+      }),
+    onEvent(callback) {
+      const listener = (_event: Electron.IpcRendererEvent, value: AiRunEvent): void => callback(value);
+      ipcRenderer.on(channels.aiEvent, listener);
+      return () => ipcRenderer.removeListener(channels.aiEvent, listener);
+    }
   },
   settings: {
     all: () => ipcRenderer.invoke(channels.settingsAll),

@@ -1,23 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
 import { Image, Waypoints } from 'lucide-react';
-import type { VisualMedia } from '@easy-latex/latex';
-import { isTikzPageOverlay } from '../../../../visualImages';
+import type { VisualGraphic, VisualMedia } from '@easy-latex/latex';
 import { visualGraphicWidth, type VisualMediaContext } from './visualMedia';
 import { VisualCodeAction, VisualFallback } from './VisualFallback';
 
-export function VisualMediaPreview({item, context, sourcePath, enabled, onOpenCode}: {
-  item: VisualMedia;
+interface PreviewProps {
   context: VisualMediaContext;
   sourcePath: string;
   enabled: boolean;
   onOpenCode?: (() => void) | undefined;
-}) {
+  onActivate?: (() => void) | undefined;
+}
+
+export function VisualMediaPreview({item, ...props}: PreviewProps & {item: VisualMedia}) {
+  if (item.kind === 'image') return <VisualImagePreview graphic={item.graphic} {...props}/>;
+
+  return <div className="visual-media-preview">
+    <VisualFallback icon={Waypoints} label="TikZ diagram" onClick={props.onOpenCode ?? props.onActivate}>
+      {props.onOpenCode && <VisualCodeAction onClick={props.onOpenCode}/>}
+    </VisualFallback>
+  </div>;
+}
+
+function VisualImagePreview({graphic, context, sourcePath, enabled, onOpenCode, onActivate}: PreviewProps & {graphic: VisualGraphic}) {
   const host = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
   const [preview, setPreview] = useState<string | null>();
-  const source = item.kind === 'tikz' ? item.source : item.graphic.path;
-  const label = item.kind === 'tikz' ? 'TikZ diagram' : item.graphic.path.split('/').at(-1)!;
-  const pageOverlay = item.kind === 'tikz' && isTikzPageOverlay(source);
+  const source = graphic.path;
+  const label = source.split('/').at(-1)!;
   useEffect(() => {
     const element = host.current;
     if (!enabled || !element) return;
@@ -32,16 +42,17 @@ export function VisualMediaPreview({item, context, sourcePath, enabled, onOpenCo
     if (!enabled || !nearby) return;
     let current = true;
     setPreview(undefined);
-    const request = item.kind === 'tikz' ? context.diagram(source) : context.image(source, sourcePath);
+    const request = context.image(source, sourcePath);
     void request.then(url => {if (current) setPreview(url ?? null);}, () => {if (current) setPreview(null);});
     return () => {current = false;};
-  }, [context, enabled, item.kind, nearby, source, sourcePath]);
-  return <div ref={host} className="visual-media-preview" data-page-overlay={pageOverlay || undefined}>
+  }, [context, enabled, nearby, source, sourcePath]);
+  return <div ref={host} className="visual-media-preview">
     {preview ? <img src={preview} alt={label} draggable={false}
-      style={item.kind === 'image' ? {width: visualGraphicWidth(item.graphic.width)} : undefined}
+      style={{width: visualGraphicWidth(graphic.width)}}
       onError={() => setPreview(null)}/>
-      : <VisualFallback icon={item.kind === 'tikz' ? Waypoints : Image} label={label} unavailable={preview === null}
-          detail={preview === null ? 'Preview unavailable' : enabled && nearby ? 'Loading preview…' : undefined}>
+      : <VisualFallback icon={Image} label={label} unavailable={preview === null}
+          detail={preview === null ? 'Preview unavailable' : enabled && nearby ? 'Loading preview…' : undefined}
+          onClick={onOpenCode ?? onActivate}>
           {onOpenCode && <VisualCodeAction onClick={onOpenCode}/>}
         </VisualFallback>}
   </div>;

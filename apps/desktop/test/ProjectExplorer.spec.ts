@@ -13,6 +13,7 @@ const files: FileEntry[] = [
 
 function setup() {
   const props = {
+    projectName: "Research paper",
     files,
     selectedPath: "main.tex",
     rootDocument: "main.tex",

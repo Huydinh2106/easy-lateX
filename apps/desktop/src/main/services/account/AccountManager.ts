@@ -1,6 +1,9 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import type { AccountState, Account, Credentials } from '@easy-latex/shared-types';
 import type { SecureSessionStorage } from './SecureSessionStorage';
 import { normalizeApiUrl } from './ApiConfiguration';
+import { receiveGoogleSignIn } from './GoogleSignInCallback';
 
 interface Session { token: string; refreshToken: string; expiresAt: number; account: Account; backendUrl: string; }
 interface SignupConfirmation { confirmationRequired: true; message?: string; }
@@ -21,7 +24,19 @@ function isSession(value: unknown): value is Session {
     && typeof session.account.email === 'string' && typeof session.account.displayName === 'string';
 }
 
-/** Passwords are sent to the backend; only encrypted session tokens are retained. */
+function googleAuthorizationUrl(value: unknown, callbackUrl: string, challenge: string): string {
+  const target = typeof value === 'string' ? URL.parse(value) : null;
+  if (!target || target.username || target.password || target.hash ||
+      (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(target.hostname))) ||
+      target.pathname !== '/auth/v1/authorize' || target.searchParams.get('provider') !== 'google' ||
+      target.searchParams.get('redirect_to') !== callbackUrl || target.searchParams.get('code_challenge') !== challenge ||
+      target.searchParams.get('code_challenge_method') !== 's256') {
+    throw new Error('The cloud server returned an invalid Google sign-in address.');
+  }
+  return target.href;
+}
+
+/** Account credentials and browser callbacks stay in the Electron main process. */
 export class AccountManager {
   private pending: AbortController | null = null;
   private refreshing: { generation: number; promise: Promise<Session> } | null = null;
@@ -29,9 +44,7 @@ export class AccountManager {
   private recoverySession: Session | null = null;
   private recoveryListener: { close(): void } | null = null;
 
-  constructor(private readonly configuration: AccountConfig, private readonly storage: SecureSessionStorage, openBrowser?: (url: string) => Promise<void>) {
-    // Keep the existing main-process constructor compatible while removing browser auth.
-    void openBrowser;
+  constructor(private readonly configuration: AccountConfig, private readonly storage: SecureSessionStorage, private readonly openBrowser?: (url: string) => Promise<void>) {
     configuration.url = normalizeApiUrl(configuration.url ?? '');
   }
 
@@ -75,16 +88,28 @@ export class AccountManager {
 
   async state(): Promise<AccountState> {
     const session = this.recoverySession ?? await this.session();
-    return { configured: Boolean(this.configuration.url), apiUrl: this.configuration.url ?? '', sessionPersistence: this.storage.persistent() ? 'secure' : 'memory', googleEnabled: false, recovery: Boolean(this.recoverySession), recoveryPending: Boolean(this.recoveryListener), account: session?.account ?? null };
+    return { configured: Boolean(this.configuration.url), apiUrl: this.configuration.url ?? '', sessionPersistence: this.storage.persistent() ? 'secure' : 'memory', googleEnabled: Boolean(this.configuration.url && this.openBrowser), recovery: Boolean(this.recoverySession), recoveryPending: Boolean(this.recoveryListener), account: session?.account ?? null };
+  }
+
+  private beginAccountRequest() {
+    const backendUrl = this.configuration.url;
+    if (!backendUrl) throw new Error('Cloud account is not configured. Set the cloud server first.');
+    if (this.pending) throw new Error('An account request is already in progress');
+    void this.cancel();
+    const controller = new AbortController();
+    this.pending = controller;
+    return {backendUrl, controller, generation: this.generation};
+  }
+
+  private async saveSession(value: unknown, backendUrl: string, generation: number): Promise<void> {
+    if (generation !== this.generation) throw new Error('Sign-in cancelled');
+    if (!isSession(value)) throw new Error('The cloud server returned an invalid session. Try signing in again.');
+    await this.storage.setItem(sessionKey, JSON.stringify({...value, backendUrl}));
+    if (generation !== this.generation) throw new Error('Sign-in cancelled');
   }
 
   private async authenticate(route: '/auth/login' | '/auth/signup', input: Credentials & { displayName?: string }): Promise<AccountState> {
-    if (!this.configuration.url) throw new Error('Cloud account is not configured. Set the cloud server first.');
-    if (this.pending) throw new Error('An account request is already in progress');
-    await this.cancel();
-    const backendUrl = this.configuration.url, generation = this.generation;
-    const controller = new AbortController();
-    this.pending = controller;
+    const {backendUrl, generation, controller} = this.beginAccountRequest();
     try {
       const value = await this.request<unknown>(route, input, undefined, backendUrl, controller.signal);
       if (generation !== this.generation || controller.signal.aborted) throw new Error('Sign-in cancelled');
@@ -92,9 +117,7 @@ export class AccountManager {
         const result = value as SignupConfirmation;
         return { ...await this.state(), confirmationRequired: true, message: result.message || 'Check your email to confirm your account, then sign in.' };
       }
-      if (!isSession(value)) throw new Error('The cloud server returned an invalid session. Try signing in again.');
-      await this.storage.setItem(sessionKey, JSON.stringify({ ...value, backendUrl }));
-      if (generation !== this.generation) throw new Error('Sign-in cancelled');
+      await this.saveSession(value, backendUrl, generation);
       return this.state();
     } finally { if (this.pending === controller) this.pending = null; }
   }
@@ -102,6 +125,34 @@ export class AccountManager {
   signIn(input: Credentials): Promise<AccountState> { return this.authenticate('/auth/login', { email: input.email.trim(), password: input.password }); }
   signUp(input: Credentials & { displayName: string }): Promise<AccountState> {
     return this.authenticate('/auth/signup', { email: input.email.trim(), password: input.password, displayName: input.displayName.trim() });
+  }
+
+  async signInWithGoogle(): Promise<AccountState> {
+    const openBrowser = this.openBrowser;
+    if (!openBrowser) throw new Error('Opening the browser for Google sign-in is unavailable.');
+    const {backendUrl, generation, controller} = this.beginAccountRequest();
+    const codeVerifier = randomBytes(32).toString('base64url');
+    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    try {
+      await receiveGoogleSignIn(async redirectTo => {
+        const start = await this.request<{url?: unknown}>('/auth/google/start', {redirectTo, codeChallenge}, undefined, backendUrl, controller.signal);
+        if (controller.signal.aborted) throw new Error('Sign-in cancelled');
+        await openBrowser(googleAuthorizationUrl(start?.url, redirectTo, codeChallenge));
+      }, async code => {
+        const value = await this.request<unknown>('/auth/google/exchange', {code, codeVerifier}, undefined, backendUrl, controller.signal);
+        if (controller.signal.aborted) throw new Error('Sign-in cancelled');
+        await this.saveSession(value, backendUrl, generation);
+      }, controller.signal);
+      return await this.state();
+    } catch (error) {
+      if (error instanceof AccountRequestError && error.status === 404) {
+        throw new Error('Google sign-in is not available on this cloud server yet. You can sign in with email.');
+      }
+      throw error;
+    } finally {
+      controller.abort();
+      if (this.pending === controller) this.pending = null;
+    }
   }
 
   private async recoveryCallback(generation: number, backendUrl: string): Promise<{ url: string; close(): void }> {
@@ -159,11 +210,7 @@ else fetch(location.pathname + '/complete', {method: 'POST', headers: {'Content-
   }
 
   async resetPassword(email: string): Promise<AccountState> {
-    if (!this.configuration.url) throw new Error('Cloud account is not configured. Set the cloud server first.');
-    if (this.pending) throw new Error('An account request is already in progress');
-    await this.cancel();
-    const generation = this.generation, backendUrl = this.configuration.url;
-    const controller = new AbortController(); this.pending = controller;
+    const {backendUrl, generation, controller} = this.beginAccountRequest();
     let listener: Awaited<ReturnType<AccountManager['recoveryCallback']>> | undefined;
     try {
       listener = await this.recoveryCallback(generation, backendUrl);
@@ -192,7 +239,7 @@ else fetch(location.pathname + '/complete', {method: 'POST', headers: {'Content-
   async accessToken(expectedUrl = this.configuration.url): Promise<string> {
     if (expectedUrl !== this.configuration.url) throw new Error('Cloud server changed. Sign in again.');
     let session = await this.session();
-    if (!session) throw new Error('Please sign in with your email and password');
+    if (!session) throw new Error('Please sign in again.');
     const backendUrl = this.configuration.url!, generation = this.generation;
     if (session.expiresAt < Date.now() + 60_000) {
       if (!this.refreshing || this.refreshing.generation !== generation) {
@@ -246,5 +293,3 @@ else fetch(location.pathname + '/complete', {method: 'POST', headers: {'Content-
     if (cleared.status === 'rejected') throw new Error('The saved session could not be removed from this device. Try signing out again.');
   }
 }
-import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';

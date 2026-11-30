@@ -1,6 +1,6 @@
 # Easy LaTeX trên Supabase Cloud
 
-Kiến trúc mặc định dùng **email và mật khẩu qua Supabase Auth**. Backend chạy trong Edge Function `easy-latex-api`, toàn bộ nội dung project và các phiên bản đã lưu nằm trong Supabase PostgreSQL, tài nguyên nhị phân nằm trong Supabase Storage riêng tư. Không cần tài khoản GitHub, GitHub App, repository, private key hoặc webhook để đăng nhập và làm việc với project cloud.
+Desktop hỗ trợ **email và mật khẩu** hoặc **Continue with Google** qua Supabase Auth. Backend chạy trong Edge Function `easy-latex-api`, nội dung project và các phiên bản đã lưu nằm trong Supabase PostgreSQL, tài nguyên nhị phân nằm trong Supabase Storage riêng tư.
 
 Cài đặt cloud hiện tại dùng project `rukiacheotxmmrpeppyc` ở Singapore:
 
@@ -25,10 +25,21 @@ Trong **Authentication → URL Configuration** của project, cấu hình:
 | Site URL | `https://PROJECT_REF.supabase.co/functions/v1/easy-latex-api/auth/confirmed` |
 | Redirect URL xác nhận email | Cùng URL `/auth/confirmed` ở trên |
 | Redirect URL khôi phục desktop | `http://127.0.0.1:*/auth/recovery/*` |
+| Redirect URL đăng nhập Google từ desktop | `http://127.0.0.1:*/auth/callback/*` |
 
 Bật Email provider và giữ **Confirm email** nếu muốn người dùng xác minh địa chỉ trước khi đăng nhập. Template xác nhận và khôi phục phải chứa liên kết `{{ .ConfirmationURL }}`. Backend chỉ chấp nhận callback khôi phục HTTP trên `127.0.0.1`, cổng cụ thể và đường dẫn `/auth/recovery/` kèm 48 ký tự hex; không chấp nhận chuyển hướng đến website bên ngoài.
 
 Dịch vụ email mặc định của Supabase có giới hạn người nhận và tần suất. Muốn phục vụ người dùng ngoài nhóm quản trị, cấu hình SMTP của project và kiểm tra gửi thư xác nhận/khôi phục đến địa chỉ thực. Xem [hướng dẫn SMTP](https://supabase.com/docs/guides/auth/auth-smtp) và [URL chuyển hướng](https://supabase.com/docs/guides/auth/redirect-urls).
+
+### Bật đăng nhập Google
+
+1. Trong Google Auth Platform, tạo OAuth client loại **Web application** cho Easy LaTeX và cấu hình người dùng thử nghiệm nếu ứng dụng đang ở chế độ Testing. Thêm `https://PROJECT_REF.supabase.co/auth/v1/callback` vào **Authorized redirect URIs** của OAuth client. [Hướng dẫn Google của Supabase](https://supabase.com/docs/guides/auth/social-sign-in/auth-google)
+2. Trong Supabase **Authentication → Sign In / Providers → Google**, bật Google và lưu **Client ID** và **Client Secret** của OAuth client. Thêm URL callback desktop trong bảng trên tại **URL Configuration**. [URL chuyển hướng của Supabase](https://supabase.com/docs/guides/auth/redirect-urls)
+3. Cập nhật Edge Function `easy-latex-api` và desktop từ cùng bản mã nguồn. Bấm **Continue with Google** trong desktop, hoàn tất trên trình duyệt và quay lại app. Kiểm tra tài khoản vừa đăng nhập mở được Projects và giữ phiên sau khi khởi động lại.
+
+Desktop mở trình duyệt mặc định và nhận mã một lần trên `127.0.0.1`. Electron main giữ PKCE verifier, đổi mã thành phiên qua backend và lưu phiên bằng OS key store khi khả dụng. Client Secret của Google nằm trong cấu hình Supabase. [Luồng PKCE của Supabase](https://supabase.com/docs/guides/auth/sessions/pkce-flow)
+
+Nếu chạy Supabase local, đặt `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` và `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET` trong môi trường CLI rồi bật `[auth.external.google]` trong `supabase/config.toml` của bản chạy local. Thêm `http://127.0.0.1:54321/auth/v1/callback` vào **Authorized redirect URIs** của Google OAuth client dùng để kiểm thử. Email hoạt động với cấu hình local mặc định.
 
 ## Dữ liệu và cơ chế lưu
 
@@ -55,7 +66,7 @@ Edge Function dùng các biến riêng được Supabase runtime cấp:
 | Biến | Mục đích |
 | --- | --- |
 | `SUPABASE_URL` | Endpoint Auth và Storage của project |
-| `SUPABASE_ANON_KEY` | Gọi các API email/password và xác minh user |
+| `SUPABASE_ANON_KEY` | Gọi Supabase Auth cho email, Google và xác minh user |
 | `SUPABASE_SERVICE_ROLE_KEY` | Truy cập bucket riêng tư từ backend |
 | `SUPABASE_DB_URL` | Kết nối PostgreSQL của function |
 | `DATABASE_URL` | Tùy chọn thay kết nối mặc định bằng direct hoặc session pooler |

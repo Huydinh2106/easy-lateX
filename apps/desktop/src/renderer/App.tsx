@@ -1,29 +1,28 @@
-import { SharedWorkspace } from "./features/collaboration/SharedWorkspace";
 import { AccountDialog } from "./features/account/AccountDialog";
-import { useCollaborationController } from "./hooks/useCollaborationController";
+import { useAccountController } from "./hooks/useAccountController";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
-import type { SharedProject } from "@easy-latex/shared-types";
-import { CircleAlert, FileText, Users, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { parseOutline } from "@easy-latex/latex";
-import { StatusBar } from "./components/StatusBar";
+import type { AiContextSnapshot } from "@easy-latex/shared-types";
+import { CircleAlert, FileText, Info, Users, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { SaveStatus } from "./components/SaveStatus";
 import { CompileToolbar } from "./features/compile/CompileToolbar";
+import { getCompileAction } from "./features/compile/PreviewCompileControls";
 import { ProjectDashboard } from "./features/dashboard/ProjectDashboard";
-import type { LatexEditorHandle } from "./features/editor/LatexEditor";
-import { DocumentEditor } from "./features/editor/DocumentEditor";
+import { DocumentEditor, type DocumentEditorHandle } from "./features/editor/DocumentEditor";
 import { useProjectSources } from "./features/editor/visual/useProjectSources";
 import { ProjectExplorer } from "./features/project/ProjectExplorer";
 import { useWorkspaceController } from "./hooks/useWorkspaceController";
+import { useDocumentOutline } from "./hooks/useDocumentOutline";
 
 export function App() {
   const workspace = useWorkspaceController();
   const rootPath = workspace.projectResult?.project.rootDocument;
   const visualSources = useProjectSources(rootPath, workspace.projectResult?.project.workspacePath, workspace.files);
-  const collaboration = useCollaborationController();
-  const [sharedProject, setSharedProject] = useState<SharedProject | null>(null);
-  const [inviteOnOpen, setInviteOnOpen] = useState(false);
-  const editorRef = useRef<LatexEditorHandle>(null);
+  const auth = useAccountController();
+  const editorRef = useRef<DocumentEditorHandle>(null);
   const [cursorLine, setCursorLine] = useState(1);
+  const [notice, setNotice] = useState<string | null>(null);
+
   useEffect(() => {
     const target = workspace.jumpTarget;
     if (target && target.path === workspace.activeFile?.path) editorRef.current?.jumpTo(target.line, target.column);
@@ -31,135 +30,125 @@ export function App() {
 
   useEffect(() => setCursorLine(1), [workspace.activeFile?.path]);
 
-  const outlineItems = useMemo(() => {
-    const activePath = workspace.activeFile?.path;
-    return activePath?.toLowerCase().endsWith(".tex") ? parseOutline(workspace.content, activePath) : [];
-  }, [workspace.activeFile?.path, workspace.content]);
-
-  const activeLink = collaboration.links.find(link => link.workspacePath === workspace.projectResult?.project.workspacePath);
-  const openShared = (projectId: string, invite = false) => collaboration.requireAccount(async () => {
-    const project = (await window.desktop.collaboration.projects()).find(project => project.id === projectId);
-    if (!project) throw new Error("Sign in with an account that has access to this project.");
-    if (!await workspace.save()) throw new Error("Save your draft before opening another project");
-    setInviteOnOpen(invite);
-    setSharedProject(project);
-    await workspace.showProjects();
-  });
-  const shareLocal = (workspacePath?: string) => {
-    const existing = collaboration.links.find(link => link.workspacePath === (workspacePath ?? workspace.projectResult?.project.workspacePath));
-    if (existing) {openShared(existing.projectId, true); return;}
-    collaboration.requireAccount(async () => {
-      if (workspacePath && !await workspace.openRecentProject(workspacePath)) throw new Error("Could not open this project for collaboration");
-      if (!await workspace.save()) throw new Error("Save the file before enabling collaboration");
-      const project = await window.desktop.collaboration.shareCurrentProject();
-      setInviteOnOpen(true);
-      setSharedProject(project);
-      await workspace.showProjects();
-      await collaboration.refreshLinks();
-      await collaboration.refresh();
-    });
-  };
-  const openRecent = async (workspacePath: string): Promise<boolean> => {
-    const existing = collaboration.links.find(link => link.workspacePath === workspacePath);
-    if (existing) {openShared(existing.projectId); return false;}
-    return workspace.openRecentProject(workspacePath);
-  };
-  // Native folder opening must also respect a project's saved collaboration identity.
-  const routedProject = useRef<string | null>(null);
   useEffect(() => {
-    if (!workspace.projectResult) {routedProject.current = null; return;}
-    if (!collaboration.linksReady || !collaboration.accountReady || !activeLink || sharedProject) return;
-    if (routedProject.current === activeLink.projectId) return;
-    routedProject.current = activeLink.projectId;
-    openShared(activeLink.projectId);
-  });
-  const dismissError = () => {workspace.clearError(); collaboration.clearError();};
-  const closeAuth = () => {collaboration.closeAuth(); if (activeLink) void workspace.showProjects();};
-  const authDialog = collaboration.authOpen ? <AccountDialog state={collaboration.account} onChanged={collaboration.changed} onClose={closeAuth}/> : null;
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
-  if (sharedProject && collaboration.account.account) return <SharedWorkspace project={sharedProject} account={collaboration.account.account}
-    initialInvitationsOpen={inviteOnOpen} settings={workspace.settings} onResize={workspace.resizePanel} onClose={() => {setSharedProject(null); void collaboration.run(collaboration.refresh);}}/>;
+  const outline = useDocumentOutline(rootPath, workspace.activeFile?.path, workspace.content);
 
-  if (workspace.projectResult && (!collaboration.linksReady || activeLink)) return <div className="editor-empty">
-    <Users /><strong>{collaboration.error ?? (activeLink ? "Sign in to open this project" : "Loading projects…")}</strong>
-    {activeLink ? <button className="button button-primary" type="button" disabled={collaboration.busy} onClick={() => openShared(activeLink.projectId)}>Open project</button> : null}
-    <button className="button button-secondary" type="button" onClick={() => void workspace.showProjects()}>Back to projects</button>
-    {authDialog}
-  </div>;
+  const dismissError = () => {
+    workspace.clearError();
+    auth.clearError();
+  };
+  const authDialog = auth.authOpen ? (
+    <AccountDialog state={auth.account} onChanged={auth.changed} onClose={auth.closeAuth} />
+  ) : null;
 
   if (!workspace.projectResult) {
-    return (
-      <>
+    return <>
       <ProjectDashboard
-        account={collaboration.account.account}
-        sessionPersistence={collaboration.account.sessionPersistence}
-        sharedProjects={collaboration.projects}
-        projectLinks={collaboration.links}
-        invitations={collaboration.invitations}
-        busy={collaboration.busy || !collaboration.linksReady || collaboration.authOpen}
-        onSignIn={() => collaboration.requireAccount()}
-        onSignOut={() => void collaboration.signOut()}
-        onCollaborate={path => shareLocal(path)}
-        onOpenShared={openShared}
-        onAcceptInvitation={collaboration.accept}
+        account={auth.account.account}
+        sessionPersistence={auth.account.sessionPersistence}
+        busy={auth.busy || auth.authOpen}
+        onSignIn={() => auth.requireAccount()}
+        onSignOut={() => void auth.signOut()}
         recentProjects={workspace.recentProjects}
         projectsDirectory={workspace.settings.projectsDirectory}
-        error={workspace.error ?? collaboration.error}
-        onCreateProject={async name => {
-          let created=false;
-          const create=async()=>{
-            const project=await window.desktop.collaboration.create({name});
-            setInviteOnOpen(false);setSharedProject(project);
-            await collaboration.refresh();created=true;
-          };
-          if(!collaboration.account.account){collaboration.requireAccount(create);return false;}
-          await collaboration.run(create);return created;
-        }}
+        error={workspace.error ?? auth.error}
+        onCreateProject={workspace.createProject}
         onChooseProjectsDirectory={workspace.chooseProjectsDirectory}
         onOpenProject={workspace.openProject}
-        onOpenRecent={openRecent}
+        onOpenRecent={workspace.openRecentProject}
         onForgetRecent={workspace.forgetRecentProject}
+        onProjectCoverSaved={workspace.setProjectCoverUrl}
         onDismissError={dismissError}
       />
       {authDialog}
-      </>
-    );
+    </>;
   }
 
   const project = workspace.projectResult.project;
+  const toggleProblems = () => workspace.setProblemsOpen(open => !open);
+  const compileControls = {
+    event: workspace.compileEvent,
+    hasRoot: Boolean(project.rootDocument),
+    onCompile: () => void workspace.compile(),
+    onCancel: () => void workspace.cancelCompile()
+  };
+  const aiContext: AiContextSnapshot = {
+    workspaceScope: project.workspacePath,
+    projectName: project.name,
+    rootDocument: project.rootDocument,
+    compilerEngine: workspace.settings.compilerEngine,
+    activeFilePath: workspace.activeFile?.path,
+    activeFileContent: workspace.activeFile ? workspace.content : undefined,
+    cursorLine,
+    diagnostics: workspace.diagnostics,
+    projectFiles: workspace.files.filter(entry => entry.kind === "file").map(entry => entry.path)
+  };
   return <WorkspaceFrame key={project.workspacePath} settings={workspace.settings} onResize={workspace.resizePanel} pdfOpen={workspace.pdfOpen}
+    compile={compileControls}
     previewMode={workspace.previewMode}
-    pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} pdfHasErrors={Boolean(workspace.compileResult?.errors.length)} onClosePdf={() => workspace.setPdfOpen(false)}
+    aiContext={aiContext}
+    aiAccountId={auth.account.account?.id ?? null}
+    aiAccountName={auth.account.account?.displayName ?? null}
+    onAiBeforeSend={workspace.save}
+    onAiOpenFile={(path, line) => void workspace.openFileAtLine(path, line)}
+    onAiSignIn={() => auth.requireAccount()}
+    pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} pdfHasErrors={Boolean(workspace.compileResult?.errors.length)} onClosePdf={() => { workspace.setPdfOpen(false); workspace.setPdfJumpTarget(null); }}
     onInverseSync={(input) => void workspace.syncFromPdf(input)} pdfJumpTarget={workspace.pdfJumpTarget}
     problemsOpen={workspace.problemsOpen} diagnostics={workspace.diagnostics} log={workspace.compileResult?.log ?? ""}
-    onToggleProblems={() => workspace.setProblemsOpen(!workspace.problemsOpen)} onSelectDiagnostic={diagnostic => void workspace.selectDiagnostic(diagnostic)}
-    status={<StatusBar file={workspace.activeFile?.path} engine={workspace.settings.compilerEngine} git={workspace.git}/>}
-    overlay={<>{authDialog}{workspace.error || collaboration.error ? <div className="toast toast-error" role="alert"><CircleAlert /><span>{workspace.error ?? collaboration.error}</span><button type="button" onClick={dismissError} aria-label="Dismiss"><X /></button></div> : null}</>}
+    onToggleProblems={toggleProblems} onSelectDiagnostic={diagnostic => void workspace.selectDiagnostic(diagnostic)}
+    overlay={<>
+      {authDialog}
+      {workspace.error || auth.error ? (
+        <div className="toast toast-error" role="alert">
+          <CircleAlert />
+          <span>{workspace.error ?? auth.error}</span>
+          <button type="button" onClick={dismissError} aria-label="Dismiss"><X /></button>
+        </div>
+      ) : notice ? (
+        <div className="toast toast-info" role="status">
+          <Info />
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss"><X /></button>
+        </div>
+      ) : null}
+    </>}
     toolbar={
       <CompileToolbar
-        project={project}
-        texFiles={workspace.texFiles}
         engine={workspace.settings.compilerEngine}
-        saveState={workspace.saveState}
-        compileEvent={workspace.compileEvent}
+        compile={compileControls}
+        previewOpen={workspace.pdfOpen}
         previewMode={workspace.previewMode}
-        disabled={collaboration.busy}
-        actions={<button className="button button-secondary" type="button" disabled={collaboration.busy || ["starting", "running", "cancelling"].includes(workspace.compileEvent.phase)} onClick={() => shareLocal()}><Users /> Collaborate</button>}
-        onShowProjects={() => void workspace.showProjects()}
-        onSave={() => void workspace.save()}
-        onSetRoot={(path) => void workspace.setRoot(path)}
+        problemsOpen={workspace.problemsOpen}
+        editor={workspace.activeFile ? {ref: editorRef} : undefined}
+        disabled={auth.busy}
+        actions={<>
+          <SaveStatus saveState={workspace.saveState} />
+          <button className="button button-secondary topbar-collaborate" type="button" aria-label="Collaborate" title="Collaboration is coming soon"
+            onClick={() => setNotice("Collaboration is coming soon.")}><Users aria-hidden="true" /><span>Collaborate</span></button>
+        </>}
+        onShowProjects={() => { setNotice(null); void workspace.showProjects(); }}
+        onSave={workspace.activeFile ? () => void workspace.save() : undefined}
         onSetEngine={(engine) => void workspace.setEngine(engine)}
-        onCompile={() => void workspace.compile()}
-        onCancel={() => void workspace.cancelCompile()}
         onPreviewModeChange={workspace.setPreviewMode}
+        onToggleProblems={toggleProblems}
       />}
     explorer={<ProjectExplorer
+          projectName={project.name}
           files={workspace.files}
           selectedPath={workspace.activeFile?.path}
           rootDocument={project.rootDocument}
+          onSetRoot={workspace.setRoot}
+          rootChangeDisabled={getCompileAction(compileControls).compiling}
           outlineFilePath={workspace.activeFile?.path}
-          outlineItems={outlineItems}
+          outlineItems={outline.items}
+          outlineProjectRoot={outline.projectRoot}
           outlineActiveLine={cursorLine}
+          outlineActiveVisualOffset={outline.activeVisualOffset}
           onOpen={(path) => void workspace.openFile(path)}
           onCreateFile={workspace.createFile}
           onCreateDirectory={workspace.createDirectory}
@@ -168,7 +157,7 @@ export function App() {
           onImportFiles={workspace.importFiles}
           onImportFolder={workspace.importFolder}
           onImportDropped={workspace.importDropped}
-          onSelectOutline={(item) => editorRef.current?.jumpTo(item.line, item.column)}
+          onSelectOutline={(item) => editorRef.current?.jumpToOutline(item)}
         />}
     >
       <div className="editor-surface">
@@ -183,12 +172,13 @@ export function App() {
                   visualRoot={rootPath}
                   visualSources={visualSources}
                   visualMediaWorkspace={project.workspacePath}
-                  visualMediaEngine={workspace.settings.compilerEngine}
                   visualLayoutLog={workspace.compileResult?.success && workspace.compileResult.rootDocument === rootPath ? workspace.compileResult.log : undefined}
                   onChange={workspace.changeContent}
                   onSave={() => void workspace.save()}
                   onCursorLineChange={setCursorLine}
-                  onSyncToPdf={(line) => void workspace.syncToPdf(line ?? cursorLine)}
+                  onProjectOutlineChange={outline.setProject}
+                  onVisualOutlineOffsetChange={outline.setVisualOffset}
+                  onSyncToPdf={(line, column, file) => void workspace.syncToPdf(line ?? cursorLine, column, file)}
                 />
               ) : (
                 <div className="editor-empty"><FileText /><strong>Select a text file</strong><span>Choose a LaTeX source from the project explorer.</span></div>

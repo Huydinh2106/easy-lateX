@@ -125,4 +125,37 @@ describe("SyncTeXManager", () => {
     expect((await manager.forward({pdfUrl: 'pdf:8', file: 'main.tex', line: 5})).available).toBe(true);
     expect((await manager.forward({pdfUrl: 'pdf:unknown', file: 'main.tex', line: 5})).available).toBe(false);
   });
+
+  it("reads source line spans when registering an artifact to pinpoint mid-paragraph columns", async () => {
+    const sp = 65781.76;
+    const longLine = "Trình bày bối cảnh kinh tế, xã hội và công nghệ hiện nay. ".repeat(5).trim();
+    await writeFile(path.join(tempDir, "main.tex"), `\\begin{document}\n${longLine}\n\\end{document}\n`);
+    const multiLineSyncTeX = `SyncTeX Version:1
+Input:1:/workspace/./main.tex
+Output:pdf
+Magnification:1000
+Unit:1
+X Offset:0
+Y Offset:0
+Content:
+{1
+x1,2:${Math.round(110 * sp)},${Math.round(200 * sp)}
+x1,2:${Math.round(350 * sp)},${Math.round(200 * sp)}
+x1,2:${Math.round(110 * sp)},${Math.round(220 * sp)}
+x1,2:${Math.round(350 * sp)},${Math.round(220 * sp)}
+x1,2:${Math.round(110 * sp)},${Math.round(240 * sp)}
+x1,2:${Math.round(350 * sp)},${Math.round(240 * sp)}
+}1
+Postamble:
+`;
+    const source = path.join(tempDir, "main.synctex.gz");
+    await writeFile(source, gzipSync(multiLineSyncTeX));
+    const manager = new SyncTeXManager();
+    await manager.registerArtifact("pdf:para", source, tempDir);
+
+    const start = await manager.forward({ pdfUrl: "pdf:para", file: "main.tex", line: 2, column: 1 });
+    const end = await manager.forward({ pdfUrl: "pdf:para", file: "main.tex", line: 2, column: longLine.length - 5 });
+    expect(start).toMatchObject({ available: true, page: 1, y: 192 });
+    expect(end).toMatchObject({ available: true, page: 1, y: 232 });
+  });
 });

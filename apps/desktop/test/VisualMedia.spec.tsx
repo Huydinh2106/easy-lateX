@@ -8,20 +8,16 @@ import { VisualMediaPreview } from '../src/renderer/features/editor/visual/Visua
 import { createVisualMedia, resolveVisualImage, visualGraphicWidth } from '../src/renderer/features/editor/visual/visualMedia';
 
 const imageUrl = 'data:image/png;base64,AQID';
-const diagramUrl = 'data:image/png;base64,BAUG';
 const diagram = '\\begin{tikzpicture}\\draw (0,0) -- (1,1);\\end{tikzpicture}';
 const overlay = '\\begin{tikzpicture}[overlay,remember picture]\\draw (current page.north west) rectangle (current page.south east);\\end{tikzpicture}';
 const readImage = vi.fn<DesktopApi['visual']['readImage']>();
 const previewTikz = vi.fn<DesktopApi['visual']['previewTikz']>();
-const renderTikzImage = vi.hoisted(() => vi.fn());
 
-vi.mock('../src/renderer/features/editor/visual/visualTikzImage', () => ({renderTikzImage}));
 Object.defineProperty(Range.prototype, 'getClientRects', {configurable: true, value: () => []});
 
 beforeEach(() => {
   readImage.mockReset().mockResolvedValue(imageUrl);
-  previewTikz.mockReset().mockResolvedValue(Uint8Array.of(1, 2, 3));
-  renderTikzImage.mockReset().mockResolvedValue(diagramUrl);
+  previewTikz.mockReset();
   vi.stubGlobal('desktop', {visual: {readImage, previewTikz}});
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -52,7 +48,7 @@ describe('Visual media in project documents', () => {
       asset: 'figures/logo.jpg',
       alt: 'logo',
       width: '20%',
-      tikz: overlay
+      tikz: true
     },
     {
       name: 'book with a Unicode figure from an included chapter',
@@ -63,7 +59,7 @@ describe('Visual media in project documents', () => {
       asset: 'figures/đồ thị.png',
       alt: 'đồ thị',
       chapter: 'chapters/results.tex',
-      tikz: diagram,
+      tikz: true,
       caption: 'Kết quả thử nghiệm'
     }
   ];
@@ -87,59 +83,58 @@ describe('Visual media in project documents', () => {
     if (entry.width) expect(image.style.width).toBe(entry.width);
     if (entry.caption) expect(screen.getByText(entry.caption)).toBeVisible();
     if (entry.tikz) {
-      const preview = await screen.findByRole('img', {name: 'TikZ diagram'});
-      expect(preview).toHaveAttribute('src', diagramUrl);
-      expect(Boolean(preview.closest('[data-page-overlay]'))).toBe(entry.tikz === overlay);
-      expect(previewTikz).toHaveBeenCalledExactlyOnceWith({
-        workspacePath: '/paper', engine: 'pdflatex', preamble: entry.preamble + '\n', source: entry.tikz
-      });
+      const label = screen.getByText('TikZ diagram');
+      expect(label).toBeVisible();
+      const fallback = within(label.closest<HTMLElement>('.visual-fallback')!);
+      expect(fallback.getByRole('button', {name: 'Code'})).toBeVisible();
+      expect(fallback.queryByText('Loading preview…')).not.toBeInTheDocument();
+      expect(screen.queryByRole('img', {name: 'TikZ diagram'})).not.toBeInTheDocument();
     }
+    expect(previewTikz).not.toHaveBeenCalled();
 
     expect(onChange).not.toHaveBeenCalled();
     const host = screen.getAllByRole('textbox', {name: /^Paragraph /}).find(item => item.textContent?.includes(entry.text))!;
     expect(host).toHaveAttribute('contenteditable', 'true');
     fireEvent.focus(host);
     const words = [...host.querySelectorAll('[data-original]')].find(node => node.textContent?.includes(entry.text))!;
-    words.textContent = words.textContent!.replace(entry.text, 'Revised text');
+    words.textContent = words.textContent.replace(entry.text, 'Revised text');
     fireEvent.input(host);
     expect(onChange).toHaveBeenLastCalledWith(activeSource.replace(entry.text, 'Revised text'));
   });
 
-  it('keeps prose editable when both media previews fail', async () => {
+  it('keeps prose editable with a missing image and a static TikZ block', async () => {
     const missing = '\\includegraphics{missing.png}';
     const source = documentSource('\\documentclass{article}', 'Editable ' + missing + '.\n\n' + diagram);
     const onChange = vi.fn();
-    previewTikz.mockRejectedValueOnce(new Error('Compiler unavailable'));
     render(<DocumentEditor path="main.tex" value={source} diagnostics={[]} projectFiles={['main.tex']}
       visualMediaWorkspace="/paper" onSave={vi.fn()} onChange={onChange}/>);
 
     fireEvent.click(screen.getByRole('switch', {name: 'Visual mode'}));
     expect(await screen.findByText('Image unavailable')).toBeVisible();
-    const unavailable = await screen.findByText('Preview unavailable');
-    const fallback = within(unavailable.closest<HTMLElement>('.visual-fallback')!);
-    expect(fallback.getByText('TikZ diagram')).toBeVisible();
-    expect(fallback.getByRole('button', {name: 'Code'})).toBeVisible();
+    expect(screen.getByText('TikZ diagram')).toBeVisible();
     expect(readImage).not.toHaveBeenCalled();
+    expect(previewTikz).not.toHaveBeenCalled();
     const paragraph = screen.getByRole('textbox', {name: /^Paragraph /});
     paragraph.append(document.createTextNode(' Still editable.'));
     fireEvent.input(paragraph);
     expect(onChange).toHaveBeenLastCalledWith(source.replace(missing + '.', missing + '. Still editable.'));
   });
 
-  it('ignores a pending preview from the previous project', async () => {
+  it('ignores a pending image preview from the previous project', async () => {
+    const nextImageUrl = 'data:image/png;base64,BAUG';
     let completeFirst!: (url: string) => void;
-    const first = {image: vi.fn(), diagram: vi.fn(() => new Promise<string>(resolve => { completeFirst = resolve; }))};
-    const next = {image: vi.fn(), diagram: vi.fn().mockResolvedValue(diagramUrl)};
-    const item = {kind: 'tikz' as const, source: diagram};
+    const first = {image: vi.fn(() => new Promise<string>(resolve => { completeFirst = resolve; }))};
+    const next = {image: vi.fn().mockResolvedValue(nextImageUrl)};
+    const item = {kind: 'image' as const, graphic: {path: 'plot.png'}};
     const view = render(<VisualMediaPreview item={item} context={first} sourcePath="main.tex" enabled={false}/>);
-    expect(first.diagram).not.toHaveBeenCalled();
+    expect(first.image).not.toHaveBeenCalled();
     view.rerender(<VisualMediaPreview item={item} context={first} sourcePath="main.tex" enabled/>);
-    expect(first.diagram).toHaveBeenCalledOnce();
+    expect(first.image).toHaveBeenCalledOnce();
 
     view.rerender(<VisualMediaPreview item={item} context={next} sourcePath="main.tex" enabled/>);
-    expect(await screen.findByRole('img', {name: 'TikZ diagram'})).toHaveAttribute('src', diagramUrl);
-    await act(async () => { completeFirst(imageUrl); });
-    expect(screen.getByRole('img', {name: 'TikZ diagram'})).toHaveAttribute('src', diagramUrl);
+    expect(await screen.findByRole('img', {name: 'plot.png'})).toHaveAttribute('src', nextImageUrl);
+    await act(async () => { completeFirst(imageUrl); await Promise.resolve(); });
+    expect(screen.getByRole('img', {name: 'plot.png'})).toHaveAttribute('src', nextImageUrl);
   });
 });
 
@@ -155,12 +150,12 @@ describe('Visual image lookup and retry', () => {
     ['../../figures/logo', 'chapters/results.tex', undefined],
     ['https://example.test/logo.png', 'main.tex', undefined]
   ])('resolves %s relative to %s', (name, source, expected) => {
-    expect(resolveVisualImage(name!, source!, files, ['figures/'])).toBe(expected);
+    expect(resolveVisualImage(name, source, files, ['figures/'])).toBe(expected);
   });
 
   it('retries failed loads and shares an in-flight request for the same asset', async () => {
     const context = createVisualMedia([...files], {
-      workspacePath: '/paper', engine: 'pdflatex', preamble: '\\graphicspath{{figures/}}'
+      workspacePath: '/paper', preamble: '\\graphicspath{{figures/}}'
     });
     readImage.mockRejectedValueOnce(new Error('Image temporarily unavailable'));
     await expect(context.image('logo', 'main.tex')).rejects.toThrow('temporarily unavailable');
@@ -173,7 +168,7 @@ describe('Visual image lookup and retry', () => {
 
   it('uses the active graphics path when a later path is commented out', async () => {
     const context = createVisualMedia([...files], {
-      workspacePath: '/paper', engine: 'pdflatex',
+      workspacePath: '/paper',
       preamble: '\\graphicspath{{figures/}}\n% \\graphicspath{{obsolete/}}'
     });
     await expect(context.image('logo', 'main.tex')).resolves.toBe(imageUrl);

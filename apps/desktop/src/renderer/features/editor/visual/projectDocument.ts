@@ -65,7 +65,8 @@ export function composeVisualProject(root: string, sources: ReadonlyMap<string, 
       const target = resolveVisualInclude(block.includedPath, path, candidate => sources.has(candidate));
       if (!target || lineage.has(target) || lineage.size >= 20 || includes >= maxInclusions) continue;
       const child = sources.get(target)!;
-      if (child.length + 32 > remaining || /\\documentclass\b|\\begin\s*\{document\}/.test(child) || !parseVisualDocument(child).complete) continue;
+      const parsedChild = parseVisualDocument(child);
+      if (child.length + 32 > remaining || parsedChild.bodyFrom > 0 || !parsedChild.complete) continue;
       remaining -= child.length + 32;
       includes++;
       appendSource(path, source, from, block.from);

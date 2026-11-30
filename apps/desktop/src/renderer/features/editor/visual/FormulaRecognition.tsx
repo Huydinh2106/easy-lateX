@@ -48,13 +48,26 @@ export function FormulaRecognition({mode, onResult}: {mode: 'draw' | 'image'; on
     return () => URL.revokeObjectURL(artwork);
   }, [file]);
 
-  const select = (next: File) => {
+  const select = useCallback((next: File) => {
     if (busy) return;
     if (!imageTypes.includes(next.type)) {setError('Choose a PNG, JPEG, or WebP image.'); return;}
     if (!next.size || next.size > 20 * 1024 * 1024) {setError('Choose an image smaller than 20 MB.'); return;}
     setFile(next);
     setError('');
-  };
+  }, [busy]);
+
+  useEffect(() => {
+    if (drawing) return;
+    const handlePaste = (event: ClipboardEvent) => {
+      const image = Array.from(event.clipboardData?.files ?? []).find(entry => entry.type.startsWith('image/'));
+      if (!image) return;
+      event.preventDefault();
+      event.stopPropagation();
+      select(image);
+    };
+    window.addEventListener('paste', handlePaste, true);
+    return () => window.removeEventListener('paste', handlePaste, true);
+  }, [drawing, select]);
 
   const addPoint = (event: PointerEvent<HTMLCanvasElement>, stroke: Point[]) => {
     const surface = event.currentTarget;
@@ -160,7 +173,8 @@ export function FormulaRecognition({mode, onResult}: {mode: 'draw' | 'image'; on
         if (next) select(next);
         event.currentTarget.value = '';
       }}/>
-      <button type="button" className="visual-formula-file" disabled={busy} onClick={() => picker.current?.click()} onDragOver={event => {
+      <button type="button" className="visual-formula-file" aria-keyshortcuts="Control+V Meta+V" disabled={busy}
+        onClick={() => picker.current?.click()} onDragOver={event => {
         event.preventDefault(); event.dataTransfer.dropEffect = busy ? 'none' : 'copy';
       }} onDrop={event => {
         event.preventDefault(); event.stopPropagation();
@@ -168,8 +182,8 @@ export function FormulaRecognition({mode, onResult}: {mode: 'draw' | 'image'; on
         if (next) select(next);
       }}>
         {preview ? <img src={preview} alt="Formula image preview"/> : <Upload aria-hidden="true"/>}
-        <strong>{file ? 'Choose another image' : 'Choose or drop an image'}</strong>
-        <span>{file?.name ?? 'PNG, JPEG or WebP · Up to 20 MB'}</span>
+        <strong>{file ? 'Choose another image' : 'Choose, drop, or paste an image'}</strong>
+        <span>{file?.name ?? 'Ctrl / ⌘ + V · PNG, JPEG or WebP · Up to 20 MB'}</span>
       </button>
     </>}
     {error && <p className="visual-formula-error" role="alert">{error}</p>}

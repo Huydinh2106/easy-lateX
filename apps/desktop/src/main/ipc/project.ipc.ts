@@ -1,6 +1,6 @@
 import { ipcMain, type BrowserWindow } from "electron";
 import { channels } from "./channels";
-import { assertString, assertTrustedSender } from "./validation";
+import { assertString, assertTrustedSender, parseSaveCoverInput } from "./validation";
 import type { WorkspaceManager } from "../services/workspace/WorkspaceManager";
 
 export function registerProjectIpc(workspace: WorkspaceManager, getWindow: () => BrowserWindow | null): void {
@@ -37,5 +37,13 @@ export function registerProjectIpc(workspace: WorkspaceManager, getWindow: () =>
   ipcMain.handle(channels.projectSetRoot, async (event, value: unknown) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return workspace.setRoot(assertString(value, "Root document"));
+  });
+  ipcMain.handle(channels.projectSaveCover, async (event, value: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return workspace.saveCover(parseSaveCoverInput(value));
+  });
+  ipcMain.handle(channels.projectCachedPdfForCover, async (event, value: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return workspace.cachedPdfForCover(assertString(value, "Recent project path"));
   });
 }

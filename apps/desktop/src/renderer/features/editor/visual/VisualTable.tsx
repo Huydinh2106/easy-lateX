@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { inlineSourceOffset, insertPlainText, renderInline, serializeInline } from './inlineDom';
+import { inlineSourceOffset, inlineTokenOffset, insertPlainText, renderInline, serializeInline } from './inlineDom';
 import type { TableCell, VisualTableLayout } from './tableLayout';
 
 const cellSelector = '[data-visual-cell-from]';
@@ -23,7 +23,7 @@ interface Props {
   sourceOffset: number;
   caption?: string | undefined;
   readOnly: boolean;
-  onEdit(cell: TableCell, replacement: string, row: number): boolean;
+  onEdit(cell: TableCell, replacement: string, row: number, discrete?: boolean): boolean;
   onSourcePosition(offset: number, activate: boolean): void;
   onSyncToPdf?: ((offset: number) => void) | undefined;
 }
@@ -34,7 +34,7 @@ interface CellProps {
   source: string;
   from: number;
   readOnly: boolean;
-  onEdit(next: string): boolean;
+  onEdit(next: string, discrete?: boolean): boolean;
   onSourcePosition: Props['onSourcePosition'];
   onSyncToPdf: Props['onSyncToPdf'];
 }
@@ -43,23 +43,37 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
   const field = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const composingSource = useRef<string | null>(null);
-  const lastCommit = useRef<string | null>(null);
+  const localInput = useRef<string | null>(null);
   const editable = !readOnly && cell.editable;
   useLayoutEffect(() => {
-    lastCommit.current = null;
-    if (field.current && !composing.current && serializeInline(field.current) !== source) renderInline(field.current, source);
+    if (!field.current || composing.current) return;
+    const current = serializeInline(field.current);
+    const keepTrailing = localInput.current === current && current.replace(/^[ \t]+|[ \t]+$/g, '') === source;
+    if (current !== source && !keepTrailing) {
+      localInput.current = null;
+      renderInline(field.current, source);
+    }
   }, [source]);
 
-  const commit = () => {
+  const commit = (discrete = false) => {
     const host = field.current;
     if (!host || !editable || composing.current) return;
     const next = serializeInline(host);
-    if (next === source || next === lastCommit.current) return;
-    if (onEdit(next)) lastCommit.current = next;
-    else renderInline(host, source);
+    localInput.current = next;
+    if (!onEdit(next, discrete)) {
+      localInput.current = null;
+      renderInline(host, source);
+    }
   };
-  const positionAt = (host: HTMLElement, x: number, y: number) => {
+  const positionAt = (host: HTMLElement, x: number, y: number, target?: EventTarget | null) => {
+    const targetEl = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
     const caret = document.caretRangeFromPoint?.(x, y);
+    const caretEl = caret ? (caret.startContainer instanceof Element ? caret.startContainer : caret.startContainer.parentElement) : null;
+    const token = targetEl?.closest<HTMLElement>('[data-latex]') ?? caretEl?.closest<HTMLElement>('[data-latex]') ?? null;
+    if (token && host.contains(token)) {
+      const tokenOffset = inlineTokenOffset(host, token);
+      if (tokenOffset !== null) return from + tokenOffset;
+    }
     return caret ? tableCellPosition(host, caret.startContainer, caret.startOffset) : from;
   };
 
@@ -67,6 +81,10 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     role="textbox" aria-label={`Row ${row + 1}, column ${cell.column + 1}`} aria-readonly={!editable} tabIndex={editable ? 0 : -1}
     data-visual-cell-from={from} data-visual-cell-to={from + cell.to - cell.from}
     onFocus={() => onSourcePosition(from, false)}
+    onBlur={() => {
+      localInput.current = null;
+      if (field.current && !composing.current && serializeInline(field.current) !== source) renderInline(field.current, source);
+    }}
     onPointerDown={event => {
       if (event.button !== 0) return;
       event.stopPropagation();
@@ -75,9 +93,9 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     onClick={event => {
       if (!event.altKey || !onSyncToPdf) return;
       event.preventDefault(); event.stopPropagation();
-      onSyncToPdf(positionAt(event.currentTarget, event.clientX, event.clientY));
+      onSyncToPdf(positionAt(event.currentTarget, event.clientX, event.clientY, event.target));
     }}
-    onInput={commit}
+    onInput={() => commit()}
     onCompositionStart={() => {composing.current = true; composingSource.current = source;}}
     onCompositionEnd={() => {
       composing.current = false;
@@ -91,7 +109,7 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
       const selection = window.getSelection();
       if (!selection?.focusNode || !event.currentTarget.contains(selection.focusNode) || !selection.anchorNode || !event.currentTarget.contains(selection.anchorNode)) return;
       insertPlainText(event.clipboardData.getData('text/plain').replace(/[\r\n\t]+/g, ' '));
-      commit();
+      commit(true);
     }}
     onDrop={event => event.preventDefault()}
     onKeyDown={event => {
@@ -119,7 +137,7 @@ export function VisualTable({model, source, sourceOffset, caption, readOnly, onE
             return <Cell key={cell.column} colSpan={cell.span} scope={Cell === 'th' ? 'col' : undefined} style={{textAlign: cell.align}}
               data-line-before={cell.lineBefore || undefined} data-line-after={cell.lineAfter || undefined}>
               <CellEditor cell={cell} row={index} source={source.slice(cell.from, cell.to)} from={sourceOffset + cell.from} readOnly={readOnly}
-                onEdit={replacement => onEdit(cell, replacement, index)} onSourcePosition={onSourcePosition} onSyncToPdf={onSyncToPdf}/>
+                onEdit={(replacement, discrete) => onEdit(cell, replacement, index, discrete)} onSourcePosition={onSourcePosition} onSyncToPdf={onSyncToPdf}/>
             </Cell>;
           })}
         </tr>)}

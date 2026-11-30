@@ -11,7 +11,7 @@ export function editableFormula(source: string): {expression: string; opening: s
 
 export function isVisualFormula(expression: string): boolean {
   if (!expression.trim() || expression.length > 12000) return false;
-  if (/(?:^|[^\\])[$%]|\\(?:placeholder|gdef|def|xdef|edef|let|global|newcommand|renewcommand|providecommand|newenvironment|renewenvironment|input|include|includegraphics|href|url|htmlClass|htmlId|htmlStyle|htmlData|verb|require|label|tag|write)\b/.test(expression)) return false;
+  if (/(?:^|[^\\])(?:\\\\)*[$%]|\\(?:placeholder|gdef|def|xdef|edef|let|global|newcommand|renewcommand|providecommand|newenvironment|renewenvironment|input|include|includegraphics|href|url|htmlClass|htmlId|htmlStyle|htmlData|verb|require|label|tag|write)\b/.test(expression)) return false;
   return renderMath(document.createElement('span'), `\\(${expression}\\)`);
 }
 

@@ -12,7 +12,7 @@ export function AccountDialog({state, onChanged, onClose}: {state: AccountState;
     return () => {if (previous instanceof HTMLElement) previous.focus();};
   }, []);
   return <div className="dashboard-dialog-backdrop account-dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
-    <div ref={dialog} className="account-dialog" role="dialog" aria-modal="true" aria-label="Sign in to collaborate" onKeyDown={event => {
+    <div ref={dialog} className="account-dialog" role="dialog" aria-modal="true" aria-label="Sign in" onKeyDown={event => {
       if (event.key === "Escape") {event.stopPropagation(); onClose();}
       if (event.key !== "Tab") return;
       const controls = [...(dialog.current?.querySelectorAll<HTMLElement>('button, input, summary, a[href]') ?? [])]
