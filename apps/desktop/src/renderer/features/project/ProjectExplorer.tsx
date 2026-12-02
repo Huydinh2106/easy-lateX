@@ -325,7 +325,7 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
       <section className="project-files-panel" aria-label="Project file tree">
         <header className="explorer-heading">
           <div className="explorer-heading-main">
-            <h2 className="explorer-title" title={props.projectName}>{props.projectName}</h2>
+            {!window.macMenu && <h2 className="explorer-title" title={props.projectName}>{props.projectName}</h2>}
             <div className="explorer-actions" aria-label="Project file actions">
               {permissions.createFile ? <button type="button" onClick={() => beginCreate("file")} disabled={busy || props.disabled} aria-label="New file" title={`New file in ${destinationLabel}`}><FilePlus2 aria-hidden="true" /></button> : null}
               {permissions.createDirectory ? <button type="button" onClick={() => beginCreate("folder")} disabled={busy || props.disabled} aria-label="New folder" title={`New folder in ${destinationLabel}`}><FolderPlus aria-hidden="true" /></button> : null}

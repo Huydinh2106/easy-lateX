@@ -1,6 +1,14 @@
 import { ipcMain, type BrowserWindow } from "electron";
 import { z } from "zod";
-import type { AiContextSnapshot, AiSendMessageInput, Diagnostic } from "@easy-latex/shared-types";
+import type {
+  AiAttachedFileContext,
+  AiContextSnapshot,
+  AiOutlineDecisionInput,
+  AiSelectionContext,
+  AiSendMessageInput,
+  AiSettingsUpdateInput,
+  Diagnostic
+} from "@easy-latex/shared-types";
 import type { AgentOrchestrator } from "../services/ai/AgentOrchestrator";
 import { channels } from "./channels";
 import { assertString, assertTrustedSender } from "./validation";
@@ -14,6 +22,20 @@ const diagnosticSchema = z.object({
   raw: z.string().max(8192).optional()
 });
 
+const selectionSchema = z.object({
+  path: z.string().min(1).max(1024),
+  startLine: z.number().int().positive(),
+  endLine: z.number().int().positive(),
+  text: z.string().min(1).max(50_000),
+  sourceMode: z.enum(["code", "visual"]).optional(),
+  label: z.string().max(256).optional()
+});
+
+const attachedFileSchema = z.object({
+  path: z.string().min(1).max(1024),
+  content: z.string().max(250_000).optional()
+});
+
 const contextSchema = z.object({
   workspaceScope: z.string().min(1).max(2048),
   projectName: z.string().max(256).optional(),
@@ -23,14 +45,16 @@ const contextSchema = z.object({
   activeFileContent: z.string().max(500_000).optional(),
   cursorLine: z.number().int().positive().optional(),
   diagnostics: z.array(diagnosticSchema).max(100).optional(),
-  projectFiles: z.array(z.string().max(1024)).max(500).optional()
+  projectFiles: z.array(z.string().max(1024)).max(500).optional(),
+  selection: selectionSchema.optional(),
+  attachedFiles: z.array(attachedFileSchema).max(10).optional()
 });
 
 const sendMessageSchema = z.object({
   scope: z.string().min(1).max(2048),
   sessionId: z.string().regex(/^[a-f0-9-]{8,64}$/i, "Invalid session ID"),
   prompt: z.string().min(1).max(32_000),
-  mode: z.enum(["agent", "ask"]).optional(),
+  mode: z.enum(["agent", "outline", "ask"]).optional(),
   context: contextSchema.optional()
 });
 
@@ -45,6 +69,36 @@ const approvalDecisionSchema = z.object({
   reason: z.string().max(1000).optional()
 });
 
+const outlineSectionSchema = z.object({
+  id: z.string().min(1).max(64),
+  level: z.enum(["chapter", "section", "subsection"]),
+  title: z.string().min(1).max(300),
+  notes: z.string().max(1000).optional()
+});
+
+const outlineDecisionSchema = z.object({
+  outlineId: z.string().regex(/^[a-f0-9-]{8,64}$/i, "Invalid outline ID"),
+  approved: z.boolean(),
+  title: z.string().max(300).optional(),
+  summary: z.string().max(1500).optional(),
+  compilerEngine: z.enum(["pdflatex", "xelatex", "lualatex"]).optional(),
+  targetFiles: z.array(z.string().min(1).max(512)).max(32).optional(),
+  sections: z.array(outlineSectionSchema).max(60).optional(),
+  userNote: z.string().max(2000).optional()
+});
+
+const settingsUpdateSchema = z.object({
+  approvalPolicy: z.enum(["auto-safe", "ask-every-edit"]).optional(),
+  autoCompile: z.boolean().optional(),
+  maxCompileRetries: z.number().int().min(1).max(5).optional(),
+  providerSource: z.enum(["gateway", "ollama", "byok-gemini", "byok-openai"]).optional(),
+  ollamaBaseUrl: z.string().min(1).max(512).optional(),
+  ollamaModel: z.string().min(1).max(128).optional(),
+  byokBaseUrl: z.string().min(1).max(512).optional(),
+  byokModel: z.string().min(1).max(128).optional(),
+  byokApiKey: z.string().max(1024).nullable().optional()
+});
+
 const revertCheckpointSchema = z.object({
   scope: z.string().min(1).max(2048),
   turnId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/, "Invalid checkpoint turn ID"),
@@ -57,6 +111,23 @@ function parseSendMessageInput(value: unknown): AiSendMessageInput {
   let context: AiContextSnapshot | undefined;
   if (parsed.context) {
     const raw = parsed.context;
+    const selection: AiSelectionContext | undefined = raw.selection
+      ? {
+          path: raw.selection.path,
+          startLine: raw.selection.startLine,
+          endLine: raw.selection.endLine,
+          text: raw.selection.text,
+          ...(raw.selection.sourceMode !== undefined ? { sourceMode: raw.selection.sourceMode } : {}),
+          ...(raw.selection.label !== undefined ? { label: raw.selection.label } : {})
+        }
+      : undefined;
+    const attachedFiles: AiAttachedFileContext[] | undefined = raw.attachedFiles
+      ? raw.attachedFiles.map(item => ({
+          path: item.path,
+          ...(item.content !== undefined ? { content: item.content } : {})
+        }))
+      : undefined;
+
     context = {
       workspaceScope: raw.workspaceScope,
       ...(raw.projectName !== undefined ? { projectName: raw.projectName } : {}),
@@ -77,7 +148,9 @@ function parseSendMessageInput(value: unknown): AiSendMessageInput {
             }))
           }
         : {}),
-      ...(raw.projectFiles !== undefined ? { projectFiles: raw.projectFiles } : {})
+      ...(raw.projectFiles !== undefined ? { projectFiles: raw.projectFiles } : {}),
+      ...(selection ? { selection } : {}),
+      ...(attachedFiles ? { attachedFiles } : {})
     };
   }
   return {
@@ -89,10 +162,58 @@ function parseSendMessageInput(value: unknown): AiSendMessageInput {
   };
 }
 
+function parseOutlineDecisionInput(value: unknown): AiOutlineDecisionInput {
+  const parsed = outlineDecisionSchema.parse(value);
+  return {
+    outlineId: parsed.outlineId,
+    approved: parsed.approved,
+    ...(parsed.title !== undefined ? { title: parsed.title } : {}),
+    ...(parsed.summary !== undefined ? { summary: parsed.summary } : {}),
+    ...(parsed.compilerEngine !== undefined ? { compilerEngine: parsed.compilerEngine } : {}),
+    ...(parsed.targetFiles !== undefined ? { targetFiles: parsed.targetFiles } : {}),
+    ...(parsed.sections !== undefined
+      ? {
+          sections: parsed.sections.map(section => ({
+            id: section.id,
+            level: section.level,
+            title: section.title,
+            ...(section.notes !== undefined ? { notes: section.notes } : {})
+          }))
+        }
+      : {}),
+    ...(parsed.userNote !== undefined ? { userNote: parsed.userNote } : {})
+  };
+}
+
+function parseSettingsUpdateInput(value: unknown): AiSettingsUpdateInput {
+  const parsed = settingsUpdateSchema.parse(value);
+  return {
+    ...(parsed.approvalPolicy !== undefined ? { approvalPolicy: parsed.approvalPolicy } : {}),
+    ...(parsed.autoCompile !== undefined ? { autoCompile: parsed.autoCompile } : {}),
+    ...(parsed.maxCompileRetries !== undefined ? { maxCompileRetries: parsed.maxCompileRetries } : {}),
+    ...(parsed.providerSource !== undefined ? { providerSource: parsed.providerSource } : {}),
+    ...(parsed.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: parsed.ollamaBaseUrl } : {}),
+    ...(parsed.ollamaModel !== undefined ? { ollamaModel: parsed.ollamaModel } : {}),
+    ...(parsed.byokBaseUrl !== undefined ? { byokBaseUrl: parsed.byokBaseUrl } : {}),
+    ...(parsed.byokModel !== undefined ? { byokModel: parsed.byokModel } : {}),
+    ...(parsed.byokApiKey !== undefined ? { byokApiKey: parsed.byokApiKey } : {})
+  };
+}
+
 export function registerAiIpc(ai: AgentOrchestrator, getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(channels.aiStatus, async (event) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return ai.status();
+  });
+
+  ipcMain.handle(channels.aiSettingsGet, async (event) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return ai.getSettings();
+  });
+
+  ipcMain.handle(channels.aiSettingsUpdate, async (event, payload: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return ai.updateSettings(parseSettingsUpdateInput(payload));
   });
 
   ipcMain.handle(channels.aiSessionList, async (event, scope: unknown) => {
@@ -138,6 +259,11 @@ export function registerAiIpc(ai: AgentOrchestrator, getWindow: () => BrowserWin
       approved: parsed.approved,
       ...(parsed.reason !== undefined ? { reason: parsed.reason } : {})
     });
+  });
+
+  ipcMain.handle(channels.aiOutlineResolve, (event, payload: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return ai.resolveOutline(parseOutlineDecisionInput(payload));
   });
 
   ipcMain.handle(channels.aiCheckpointRevert, async (event, payload: unknown) => {

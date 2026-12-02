@@ -49,16 +49,21 @@
 .visual-style-select select:disabled { color: var(--color-text-muted); cursor: default; }
 .visual-style-select > svg { position: absolute; right: 5px; pointer-events: none; width: 12px; height: 12px; color: var(--color-text-secondary); stroke-width: 2; }
 .visual-style-select select:disabled + svg { color: var(--color-text-muted); }
-.visual-tool-group, .visual-formula-trigger { background: var(--surface-segment-track); border-radius: var(--radius-control); box-shadow: var(--shadow-segment-track); }
-.visual-formula-trigger { width: auto; height: calc(var(--visual-tool-size) + 2 * var(--visual-tool-group-inset)); gap: 6px; padding-inline: var(--space-3); font-size: 12px; font-weight: 500; }
+.visual-tool-group, .visual-formula-trigger, .visual-ai-trigger { background: var(--surface-segment-track); border-radius: var(--radius-control); box-shadow: var(--shadow-segment-track); }
+.visual-formula-trigger, .visual-ai-trigger { width: auto; height: calc(var(--visual-tool-size) + 2 * var(--visual-tool-group-inset)); gap: 6px; padding-inline: var(--space-3); font-size: 12px; font-weight: 500; }
+.visual-ai-trigger:not(:disabled) { color: var(--color-accent); background: var(--color-accent-soft); }
+.visual-ai-trigger:hover:not(:disabled) { background: var(--color-bg-surface); }
+.document-ai-edit-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; color: var(--color-accent); background: var(--color-accent-soft); border: 1px solid var(--color-accent-border); border-radius: var(--radius-control); font-size: 12px; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background var(--duration-fast) var(--ease-standard); }
+.document-ai-edit-btn:hover { background: var(--color-bg-surface); }
+.document-ai-edit-btn svg { width: 13px; height: 13px; }
 @container visual-header (max-width: 625px) {
   .visual-toolbar { --visual-tool-size: 28px; --visual-tool-group-gap: 6px; }
   .document-mode-switch { grid-template-columns: repeat(2, 56px); }
   .document-mode-label svg { display: none; }
 }
 @container visual-header (max-width: 545px) {
-  .visual-formula-trigger { width: calc(var(--visual-tool-size) + 2 * var(--visual-tool-group-inset)); padding: 0; }
-  .visual-formula-trigger > span { display: none; }
+  .visual-formula-trigger, .visual-ai-trigger { width: calc(var(--visual-tool-size) + 2 * var(--visual-tool-group-inset)); padding: 0; }
+  .visual-formula-trigger > span, .visual-ai-trigger > span { display: none; }
 }
 @container visual-header (max-width: 490px) {
   .visual-toolbar { --visual-tool-group-gap: var(--space-1); }

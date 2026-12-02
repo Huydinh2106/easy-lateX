@@ -5,7 +5,7 @@ import { setDiagnostics, type Diagnostic as CodeMirrorDiagnostic } from "@codemi
 import { EditorView, keymap } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import type { Diagnostic } from "@easy-latex/shared-types";
+import type { AiSelectionContext, Diagnostic } from "@easy-latex/shared-types";
 import { completeLatex } from "./autocomplete/latexCompletions";
 import { latexLanguage } from "./language/latexLanguage";
 import { easyLatexEditorTheme } from "./theme/editorTheme";
@@ -25,28 +25,33 @@ interface LatexEditorProps {
   onChange(value: string): void;
   onSave(): void;
   onCursorLineChange?(line: number): void;
+  onSelectionChange?(selection: AiSelectionContext | null): void;
   onSyncToPdf?(line?: number): void;
   readOnly?: boolean;
   hidden?: boolean;
 }
 
 export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(function LatexEditor(
-  { value, path, diagnostics, onChange, onSave, onCursorLineChange, onSyncToPdf, readOnly = false, hidden = false },
+  { value, path, diagnostics, onChange, onSave, onCursorLineChange, onSelectionChange, onSyncToPdf, readOnly = false, hidden = false },
   forwardedRef
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const access = useRef(new Compartment());
   const dirtyWhileHidden = useRef(false);
+  const pathRef = useRef(path);
   const readOnlyRef = useRef(readOnly);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onCursorLineChangeRef = useRef(onCursorLineChange);
+  const onSelectionChangeRef = useRef(onSelectionChange);
   const onSyncToPdfRef = useRef(onSyncToPdf);
+  pathRef.current = path;
   readOnlyRef.current = readOnly;
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorLineChangeRef.current = onCursorLineChange;
+  onSelectionChangeRef.current = onSelectionChange;
   onSyncToPdfRef.current = onSyncToPdf;
 
   const createState = (doc: string) => EditorState.create({
@@ -105,7 +110,26 @@ export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(funct
           onChangeRef.current(update.state.doc.toString());
         }
         if (update.selectionSet || update.docChanged) {
-          onCursorLineChangeRef.current?.(update.state.doc.lineAt(update.state.selection.main.head).number);
+          const main = update.state.selection.main;
+          onCursorLineChangeRef.current?.(update.state.doc.lineAt(main.head).number);
+          if (!main.empty) {
+            const text = update.state.doc.sliceString(main.from, main.to);
+            if (text.trim().length > 0) {
+              const startLine = update.state.doc.lineAt(main.from).number;
+              const endLine = update.state.doc.lineAt(Math.max(main.from, main.to - 1)).number;
+              onSelectionChangeRef.current?.({
+                path: pathRef.current,
+                startLine,
+                endLine,
+                text,
+                sourceMode: "code"
+              });
+            } else {
+              onSelectionChangeRef.current?.(null);
+            }
+          } else {
+            onSelectionChangeRef.current?.(null);
+          }
         }
       })
     ]
@@ -138,7 +162,9 @@ export const LatexEditor = forwardRef<LatexEditorHandle, LatexEditorProps>(funct
     const view = new EditorView({ state: createStateRef.current(value), parent: hostRef.current });
     viewRef.current = view;
     onCursorLineChangeRef.current?.(view.state.doc.lineAt(view.state.selection.main.head).number);
+    onSelectionChangeRef.current?.(null);
     return () => {
+      onSelectionChangeRef.current?.(null);
       view.destroy();
       viewRef.current = null;
     };

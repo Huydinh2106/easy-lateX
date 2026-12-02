@@ -2,13 +2,27 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AiDesktopApi, AiRunEvent, AiSession, AiSessionSummary } from "@easy-latex/shared-types";
+import type { AiDesktopApi, AiRunEvent, AiSession, AiSessionSummary, AiSettings, AiSettingsUpdateInput } from "@easy-latex/shared-types";
 import { AiChatPanel } from "../src/renderer/features/ai/AiChatPanel";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
 
+const defaultAiSettings: AiSettings = {
+  approvalPolicy: "auto-safe",
+  autoCompile: true,
+  maxCompileRetries: 3,
+  providerSource: "gateway",
+  ollamaBaseUrl: "http://127.0.0.1:11434/v1",
+  ollamaModel: "qwen2.5-coder:7b",
+  byokBaseUrl: "https://api.openai.com/v1",
+  byokModel: "gemini-2.5-flash",
+  hasByokApiKey: false,
+  secureStorageAvailable: true
+};
+
 function createAiMock(initialSessions: AiSessionSummary[] = []) {
   let listener: ((event: AiRunEvent) => void) | null = null;
+  let currentSettings: AiSettings = { ...defaultAiSettings };
   const session: AiSession = {
     id: sessionId,
     title: "Cuộc trò chuyện mới",
@@ -27,6 +41,26 @@ function createAiMock(initialSessions: AiSessionSummary[] = []) {
       dailyUsed: 0,
       remainingDaily: 15
     }),
+    getSettings: vi.fn<() => Promise<AiSettings>>().mockImplementation(() => Promise.resolve(currentSettings)),
+    updateSettings: vi.fn<(input: AiSettingsUpdateInput) => Promise<AiSettings>>().mockImplementation((input) => {
+      currentSettings = {
+        ...currentSettings,
+        ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
+        ...(input.autoCompile !== undefined ? { autoCompile: input.autoCompile } : {}),
+        ...(input.maxCompileRetries !== undefined ? { maxCompileRetries: input.maxCompileRetries } : {}),
+        ...(input.providerSource !== undefined ? { providerSource: input.providerSource } : {}),
+        ...(input.ollamaBaseUrl !== undefined ? { ollamaBaseUrl: input.ollamaBaseUrl } : {}),
+        ...(input.ollamaModel !== undefined ? { ollamaModel: input.ollamaModel } : {}),
+        ...(input.byokBaseUrl !== undefined ? { byokBaseUrl: input.byokBaseUrl } : {}),
+        ...(input.byokModel !== undefined ? { byokModel: input.byokModel } : {}),
+        hasByokApiKey: input.byokApiKey === null
+          ? false
+          : typeof input.byokApiKey === "string" && input.byokApiKey.trim().length > 0
+            ? true
+            : currentSettings.hasByokApiKey
+      };
+      return Promise.resolve(currentSettings);
+    }),
     listSessions: vi.fn().mockResolvedValue(initialSessions),
     getSession: vi.fn().mockResolvedValue(session),
     createSession: vi.fn().mockResolvedValue(session),
@@ -34,6 +68,7 @@ function createAiMock(initialSessions: AiSessionSummary[] = []) {
     sendMessage: vi.fn().mockResolvedValue({ runId: "run-1" }),
     cancelRun: vi.fn().mockResolvedValue(true),
     resolveApproval: vi.fn().mockResolvedValue(true),
+    resolveOutline: vi.fn().mockResolvedValue(true),
     revertCheckpoint: vi.fn().mockResolvedValue({
       turnId: "run-1",
       restoredPaths: ["main.tex"],
@@ -393,5 +428,199 @@ describe("AiChatPanel", () => {
     });
 
     expect(screen.getByText("Đã hoàn tác")).toBeVisible();
+  });
+
+  it("supports Outline-First mode with editable AiOutlineCard and View PDF action after compilation", async () => {
+    const { ai, emit } = createAiMock();
+    const onOpenPdf = vi.fn();
+
+    render(
+      <AiChatPanel
+        context={{ workspaceScope: "/projects/report", activeFilePath: "main.tex", projectFiles: ["main.tex", "sections/ch1.tex"] }}
+        onOpenPdf={onOpenPdf}
+      />
+    );
+    await waitFor(() => expect(ai.status).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt dàn ý" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Message AI" }), {
+      target: { value: "Viết báo cáo đồ án tiếng Việt" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(ai.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ mode: "outline" })));
+
+    const userMsg = { id: "u-out", role: "user" as const, content: "Viết báo cáo đồ án tiếng Việt", createdAt: "2026-12-01T00:00:00.000Z", status: "completed" as const };
+    const assistantMsg = { id: "a-out", role: "assistant" as const, content: "", createdAt: "2026-12-01T00:00:00.000Z", status: "streaming" as const };
+
+    act(() => {
+      emit({ type: "run-started", runId: "run-1", sessionId, userMessage: userMsg, assistantMessage: assistantMsg });
+      emit({
+        type: "outline-proposed",
+        runId: "run-1",
+        sessionId,
+        messageId: "a-out",
+        outline: {
+          id: "22222222-2222-4222-8222-222222222222",
+          runId: "run-1",
+          sessionId,
+          messageId: "a-out",
+          title: "Báo cáo đồ án",
+          compilerEngine: "pdflatex",
+          targetFiles: ["main.tex"],
+          sections: [
+            { id: "sec-1", level: "section", title: "Mở đầu", notes: "Đặt vấn đề" },
+            { id: "sec-2", level: "section", title: "Kết luận" }
+          ],
+          status: "pending"
+        }
+      });
+    });
+
+    const titleInput = screen.getByLabelText("Tiêu đề tài liệu");
+    fireEvent.change(titleInput, { target: { value: "Báo cáo nghiên cứu AI" } });
+    fireEvent.click(screen.getByRole("button", { name: "Thêm mục" }));
+    fireEvent.change(screen.getByLabelText("Tên mục 3"), { target: { value: "Tài liệu tham khảo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Duyệt & Tạo bản nháp" }));
+
+    await waitFor(() => expect(ai.resolveOutline).toHaveBeenCalledOnce());
+    const outlineDecision = vi.mocked(ai.resolveOutline).mock.calls[0]?.[0];
+    expect(outlineDecision?.outlineId).toBe("22222222-2222-4222-8222-222222222222");
+    expect(outlineDecision?.approved).toBe(true);
+    expect(outlineDecision?.title).toBe("Báo cáo nghiên cứu AI");
+    expect(outlineDecision?.sections?.map(s => s.title)).toEqual(["Mở đầu", "Kết luận", "Tài liệu tham khảo"]);
+
+    act(() => {
+      emit({
+        type: "tool-call-updated",
+        runId: "run-1",
+        sessionId,
+        messageId: "a-out",
+        toolCall: {
+          id: "tc-compile",
+          name: "compile_project",
+          arguments: {},
+          status: "completed",
+          summary: "Biên dịch pdflatex · Thành công (1.2s)",
+          targetPath: "main.tex",
+          compile: {
+            success: true,
+            cancelled: false,
+            engine: "pdflatex",
+            rootDocument: "main.tex",
+            duration: 1200,
+            errorCount: 0,
+            warningCount: 0,
+            attempt: 1,
+            maxRetries: 3,
+            pdfUrl: "easy-latex://pdf/11111111-1111-4111-8111-111111111111"
+          }
+        }
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Xem PDF" }));
+    expect(onOpenPdf).toHaveBeenCalledOnce();
+  });
+
+  it("supports @file mentions, selection chips, quick Fix Compile Errors button, and AI settings dialog", async () => {
+    const { ai, emit } = createAiMock();
+    const onClearSelection = vi.fn();
+
+    render(
+      <AiChatPanel
+        context={{
+          workspaceScope: "/projects/report",
+          activeFilePath: "main.tex",
+          projectFiles: ["main.tex", "sections/ch1.tex", "refs.bib"],
+          diagnostics: [{ severity: "error", file: "main.tex", line: 7, message: "Undefined control sequence" }]
+        }}
+        pendingSelection={{
+          path: "main.tex",
+          startLine: 5,
+          endLine: 9,
+          text: "\\section{Mở đầu}\nĐoạn văn dài.",
+          sourceMode: "visual"
+        }}
+        onClearSelection={onClearSelection}
+      />
+    );
+    await waitFor(() => expect(ai.status).toHaveBeenCalledOnce());
+
+    // Selection chip is visible.
+    expect(screen.getByText(/Vùng chọn: main\.tex:5-9/)).toBeVisible();
+
+    // Type @sec to trigger @file autocomplete and pick sections/ch1.tex.
+    const input = screen.getByRole("textbox", { name: "Message AI" });
+    fireEvent.change(input, { target: { value: "Rút gọn đoạn này dựa trên @sec", selectionStart: 29 } });
+    const suggestion = await screen.findByRole("option", { name: "sections/ch1.tex" });
+    fireEvent.click(suggestion);
+    expect(screen.getByText("sections/ch1.tex")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(ai.sendMessage).toHaveBeenCalledOnce());
+    const firstSend = vi.mocked(ai.sendMessage).mock.calls[0]?.[0];
+    expect(firstSend?.context?.selection).toMatchObject({ path: "main.tex", startLine: 5, endLine: 9, sourceMode: "visual" });
+    expect(firstSend?.context?.attachedFiles).toEqual([{ path: "sections/ch1.tex" }]);
+    expect(onClearSelection).toHaveBeenCalledOnce();
+
+    // Finish first run so quick fix and settings buttons become active again.
+    act(() => {
+      emit({
+        type: "run-completed",
+        runId: "run-1",
+        sessionId,
+        sessionTitle: "Rút gọn",
+        message: {
+          id: "a-sel",
+          role: "assistant",
+          content: "Đã rút gọn xong.",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          status: "completed"
+        }
+      });
+    });
+
+    // Quick "Sửa lỗi biên dịch" button works directly from the shelf.
+    const fixButton = screen.getByRole("button", { name: "Sửa lỗi biên dịch" });
+    fireEvent.click(fixButton);
+    await waitFor(() => expect(ai.sendMessage).toHaveBeenCalledTimes(2));
+
+    act(() => {
+      emit({
+        type: "run-completed",
+        runId: "run-1",
+        sessionId,
+        sessionTitle: "Sửa lỗi",
+        message: {
+          id: "a-fix",
+          role: "assistant",
+          content: "Đã sửa lỗi.",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          status: "completed"
+        }
+      });
+    });
+
+    // Open AI Settings dialog, verify Advanced Ollama/BYOK is collapsed by default, then update settings.
+    fireEvent.click(screen.getByRole("button", { name: "AI settings" }));
+    const dialog = screen.getByRole("dialog", { name: "Cài đặt AI Agent" });
+    const details = dialog.querySelector("details");
+    expect(details).not.toHaveAttribute("open");
+
+    fireEvent.change(within(dialog).getByLabelText("Chính sách duyệt thay đổi tệp"), {
+      target: { value: "ask-every-edit" }
+    });
+    fireEvent.click(within(dialog).getByText(/Nâng cao: Dùng API Key riêng/));
+    fireEvent.change(within(dialog).getByLabelText("Nguồn mô hình AI"), {
+      target: { value: "ollama" }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Lưu cài đặt" }));
+
+    await waitFor(() => expect(ai.updateSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approvalPolicy: "ask-every-edit",
+        providerSource: "ollama"
+      })
+    ));
   });
 });

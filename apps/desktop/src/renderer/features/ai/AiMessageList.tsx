@@ -1,9 +1,27 @@
-import { Check, ChevronDown, ChevronRight, CircleAlert, Copy, FileDiff, LogIn, RotateCcw } from "lucide-react";
+import {
+  AtSign,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Copy,
+  FileDiff,
+  FileText,
+  LogIn,
+  RotateCcw,
+  Sparkles
+} from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import type { AiChatMessage, AiTurnCheckpoint } from "@easy-latex/shared-types";
+import type {
+  AiChatMessage,
+  AiCompileToolInfo,
+  AiOutlineDecisionInput,
+  AiTurnCheckpoint
+} from "@easy-latex/shared-types";
 import { renderMath } from "../editor/visual/mathPreview";
 import { AiApprovalCard } from "./AiApprovalCard";
 import { AiDiffView } from "./AiDiffView";
+import { AiOutlineCard } from "./AiOutlineCard";
 import { AiToolCallCard } from "./AiToolCallCard";
 
 interface Props {
@@ -12,7 +30,9 @@ interface Props {
   revertingTurnId?: string | null | undefined;
   onSignIn?: (() => void) | undefined;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onOpenPdf?: (() => void) | undefined;
   onResolveApproval?: ((approvalId: string, approved: boolean) => void) | undefined;
+  onResolveOutline?: ((decision: AiOutlineDecisionInput) => void) | undefined;
   onRevertCheckpoint?: ((turnId: string, messageId: string) => void) | undefined;
 }
 
@@ -224,17 +244,21 @@ function MarkdownContent({ content }: { content: string }) {
 
 function TurnCheckpointSummary({
   checkpoint,
+  compileSummary,
   messageId,
   streaming,
   reverting,
   onOpenFile,
+  onOpenPdf,
   onRevert
 }: {
   checkpoint: AiTurnCheckpoint;
+  compileSummary?: AiCompileToolInfo | undefined;
   messageId: string;
   streaming: boolean;
   reverting: boolean;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onOpenPdf?: (() => void) | undefined;
   onRevert?: ((turnId: string, messageId: string) => void) | undefined;
 }) {
   const [showDiffs, setShowDiffs] = useState(false);
@@ -242,6 +266,7 @@ function TurnCheckpointSummary({
   const totalAdded = checkpoint.changes.reduce((sum, item) => sum + item.addedLines, 0);
   const totalRemoved = checkpoint.changes.reduce((sum, item) => sum + item.removedLines, 0);
   const isReverted = Boolean(checkpoint.revertedAt);
+  const canViewPdf = Boolean(onOpenPdf && compileSummary?.pdfUrl && !isReverted);
 
   const label = checkpoint.changes.length > 0
     ? `Đã thay đổi ${checkpoint.changes.length} tệp`
@@ -257,6 +282,16 @@ function TurnCheckpointSummary({
           {totalRemoved > 0 ? <span className="ai-stat-remove">-{totalRemoved}</span> : null}
         </div>
         <div className="ai-checkpoint-actions">
+          {canViewPdf ? (
+            <button
+              type="button"
+              className="ai-checkpoint-action ai-checkpoint-pdf"
+              onClick={onOpenPdf}
+            >
+              <FileText aria-hidden="true" />
+              <span>Xem PDF</span>
+            </button>
+          ) : null}
           {diffs.length > 0 ? (
             <button
               type="button"
@@ -330,7 +365,9 @@ export function AiMessageList({
   revertingTurnId = null,
   onSignIn,
   onOpenFile,
+  onOpenPdf,
   onResolveApproval,
+  onResolveOutline,
   onRevertCheckpoint
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -359,77 +396,139 @@ export function AiMessageList({
       aria-live="polite"
       onScroll={handleScroll}
     >
-      {messages.map(message => (
-        <article
-          key={message.id}
-          className={`ai-message ai-message-${message.role}${message.status === "error" ? " ai-message-error" : ""}`}
-        >
-          {message.role === "user" ? (
-            <div className="ai-message-bubble">{message.content}</div>
-          ) : (
-            <div className="ai-message-body">
-              {message.toolCalls && message.toolCalls.length > 0 ? (
-                <div className="ai-tool-list" aria-label="Agent workspace actions">
-                  {message.toolCalls.map(toolCall => (
-                    <AiToolCallCard key={toolCall.id} toolCall={toolCall} onOpenFile={onOpenFile} />
-                  ))}
-                </div>
-              ) : null}
+      {messages.map(message => {
+        const hasCheckpointBar = Boolean(
+          message.checkpoint && (message.checkpoint.changes.length > 0 || message.checkpoint.configChanged)
+        );
+        const showStandalonePdfBar = !hasCheckpointBar && Boolean(onOpenPdf && message.compileSummary?.pdfUrl);
 
-              {message.approvals && message.approvals.length > 0 ? (
-                <div className="ai-approval-list">
-                  {message.approvals.map(approval => (
-                    <AiApprovalCard
-                      key={approval.id}
-                      approval={approval}
-                      onDecision={(approvalId, approved) => onResolveApproval?.(approvalId, approved)}
-                      onOpenFile={onOpenFile}
-                    />
-                  ))}
-                </div>
-              ) : null}
-
-              {message.content ? (
-                <MarkdownContent content={message.content} />
-              ) : message.status === "streaming" && (!message.toolCalls || message.toolCalls.length === 0) ? (
-                <p className="ai-thinking" role="status">Thinking…</p>
-              ) : null}
-
-              {message.checkpoint && (message.checkpoint.changes.length > 0 || message.checkpoint.configChanged) ? (
-                <TurnCheckpointSummary
-                  checkpoint={message.checkpoint}
-                  messageId={message.id}
-                  streaming={streaming}
-                  reverting={revertingTurnId === message.checkpoint.turnId}
-                  onOpenFile={onOpenFile}
-                  onRevert={onRevertCheckpoint}
-                />
-              ) : null}
-
-              {message.status === "error" && message.errorMessage ? (
-                <div className="ai-inline-alert" role="alert">
-                  <CircleAlert aria-hidden="true" />
-                  <div>
-                    <span>{message.errorMessage}</span>
-                    {message.requiresSignIn && onSignIn ? (
-                      <button type="button" className="button button-secondary ai-signin-cta" onClick={onSignIn}>
-                        <LogIn aria-hidden="true" />
-                        <span>Sign in free</span>
-                      </button>
+        return (
+          <article
+            key={message.id}
+            className={`ai-message ai-message-${message.role}${message.status === "error" ? " ai-message-error" : ""}`}
+          >
+            {message.role === "user" ? (
+              <>
+                {(message.selectionLabel || (message.attachedFiles && message.attachedFiles.length > 0)) ? (
+                  <div className="ai-user-context-tags">
+                    {message.selectionLabel ? (
+                      <span className="ai-user-context-tag">
+                        <Sparkles aria-hidden="true" />
+                        <span>{message.selectionLabel}</span>
+                      </span>
                     ) : null}
+                    {message.attachedFiles?.map(file => (
+                      <span key={file} className="ai-user-context-tag">
+                        <AtSign aria-hidden="true" />
+                        <span>{file}</span>
+                      </span>
+                    ))}
                   </div>
-                </div>
-              ) : null}
+                ) : null}
+                <div className="ai-message-bubble">{message.content}</div>
+              </>
+            ) : (
+              <div className="ai-message-body">
+                {message.toolCalls && message.toolCalls.length > 0 ? (
+                  <div className="ai-tool-list" aria-label="Agent workspace actions">
+                    {message.toolCalls.map(toolCall => (
+                      <AiToolCallCard
+                        key={toolCall.id}
+                        toolCall={toolCall}
+                        onOpenFile={onOpenFile}
+                        onOpenPdf={onOpenPdf}
+                      />
+                    ))}
+                  </div>
+                ) : null}
 
-              <footer className="ai-message-meta">
-                {message.status === "streaming" ? <span>Generating…</span> : null}
-                {message.status === "cancelled" ? <span>Stopped</span> : null}
-                {message.providerLabel ? <span>{message.providerLabel}</span> : null}
-              </footer>
-            </div>
-          )}
-        </article>
-      ))}
+                {message.outline ? (
+                  <div className="ai-approval-list">
+                    <AiOutlineCard
+                      outline={message.outline}
+                      onDecision={decision => onResolveOutline?.(decision)}
+                    />
+                  </div>
+                ) : null}
+
+                {message.approvals && message.approvals.length > 0 ? (
+                  <div className="ai-approval-list">
+                    {message.approvals.map(approval => (
+                      <AiApprovalCard
+                        key={approval.id}
+                        approval={approval}
+                        onDecision={(approvalId, approved) => onResolveApproval?.(approvalId, approved)}
+                        onOpenFile={onOpenFile}
+                      />
+                    ))}
+                  </div>
+                ) : null}
+
+                {message.content ? (
+                  <MarkdownContent content={message.content} />
+                ) : message.status === "streaming" && (!message.toolCalls || message.toolCalls.length === 0) && !message.outline ? (
+                  <p className="ai-thinking" role="status">Thinking…</p>
+                ) : null}
+
+                {hasCheckpointBar && message.checkpoint ? (
+                  <TurnCheckpointSummary
+                    checkpoint={message.checkpoint}
+                    compileSummary={message.compileSummary}
+                    messageId={message.id}
+                    streaming={streaming}
+                    reverting={revertingTurnId === message.checkpoint.turnId}
+                    onOpenFile={onOpenFile}
+                    onOpenPdf={onOpenPdf}
+                    onRevert={onRevertCheckpoint}
+                  />
+                ) : showStandalonePdfBar ? (
+                  <div className="ai-checkpoint-bar">
+                    <div className="ai-checkpoint-top">
+                      <div className="ai-checkpoint-summary">
+                        <FileText aria-hidden="true" />
+                        <span>
+                          {message.compileSummary?.success
+                            ? `PDF đã sẵn sàng (${message.compileSummary.engine})`
+                            : `PDF được tạo kèm ${message.compileSummary?.errorCount ?? 0} lỗi`}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="ai-checkpoint-action ai-checkpoint-pdf"
+                        onClick={onOpenPdf}
+                      >
+                        <FileText aria-hidden="true" />
+                        <span>Xem PDF</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {message.status === "error" && message.errorMessage ? (
+                  <div className="ai-inline-alert" role="alert">
+                    <CircleAlert aria-hidden="true" />
+                    <div>
+                      <span>{message.errorMessage}</span>
+                      {message.requiresSignIn && onSignIn ? (
+                        <button type="button" className="button button-secondary ai-signin-cta" onClick={onSignIn}>
+                          <LogIn aria-hidden="true" />
+                          <span>Sign in free</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                <footer className="ai-message-meta">
+                  {message.status === "streaming" ? <span>Generating…</span> : null}
+                  {message.status === "cancelled" ? <span>Stopped</span> : null}
+                  {message.providerLabel ? <span>{message.providerLabel}</span> : null}
+                </footer>
+              </div>
+            )}
+          </article>
+        );
+      })}
     </div>
   );
 }

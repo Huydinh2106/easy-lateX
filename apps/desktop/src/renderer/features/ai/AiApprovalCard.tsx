@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, ChevronRight, FileWarning, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, FilePenLine, FileWarning, ShieldCheck, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import type { AiApprovalRequest } from "@easy-latex/shared-types";
 import { AiDiffView } from "./AiDiffView";
@@ -10,8 +10,9 @@ interface Props {
 }
 
 export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
-  const [diffOpen, setDiffOpen] = useState(approval.kind === "large-overwrite");
+  const [diffOpen, setDiffOpen] = useState(approval.kind === "large-overwrite" || approval.kind === "edit-approval");
   const isDelete = approval.kind === "delete-path";
+  const isEdit = approval.kind === "edit-approval";
   const isPending = approval.status === "pending";
 
   return (
@@ -21,7 +22,7 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
     >
       <div className="ai-approval-header">
         <span className="ai-approval-icon" aria-hidden="true">
-          {isDelete ? <Trash2 /> : <AlertTriangle />}
+          {isDelete ? <Trash2 /> : isEdit ? <FilePenLine /> : <AlertTriangle />}
         </span>
         <div className="ai-approval-heading">
           <strong>{approval.title}</strong>

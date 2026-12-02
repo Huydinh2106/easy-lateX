@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check } from "lucide-react";
 
 interface MenuAction {
@@ -10,6 +10,7 @@ interface MenuAction {
 
 interface WorkspaceMenu {
   label: string;
+  trigger?: ReactNode;
   actions: MenuAction[];
   choiceGroup?: { label: string; actions: (MenuAction & { checked: boolean })[] };
 }
@@ -74,12 +75,12 @@ export function WorkspaceMenus({ menus }: { menus: WorkspaceMenu[] }) {
   return <nav ref={nav} className="workspace-menus" aria-label="Workspace commands" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(null);
   }}>
-    {menus.map(({ label, actions, choiceGroup }, index) => {
+    {menus.map(({ label, trigger, actions, choiceGroup }, index) => {
       const triggerId = `${id}-trigger-${index}`;
       const menuId = `${id}-menu-${index}`;
       const expanded = open === label;
       return <div className="workspace-menu" key={label}>
-        <button className="workspace-menu-trigger" type="button" id={triggerId} aria-haspopup="menu" aria-expanded={expanded}
+        <button className="workspace-menu-trigger" type="button" id={triggerId} title={trigger ? label : undefined} aria-haspopup="menu" aria-expanded={expanded}
           aria-controls={expanded ? menuId : undefined} onClick={() => setOpen(expanded ? null : label)}
           onKeyDown={event => {
             if (event.key === "Escape" && expanded) {
@@ -91,7 +92,7 @@ export function WorkspaceMenus({ menus }: { menus: WorkspaceMenu[] }) {
             event.preventDefault();
             if (expanded) nav.current?.querySelector<HTMLButtonElement>(".workspace-menu-popup button:enabled")?.focus();
             else setOpen(label);
-          }}>{label}</button>
+          }}>{trigger ?? label}</button>
         {expanded && <div className="workspace-menu-popup" role="menu" id={menuId} aria-labelledby={triggerId} onKeyDown={event => navigate(event, triggerId)}>
           {actions.map(action => renderAction(action, triggerId))}
           {choiceGroup && <div className="workspace-menu-choices" role="group" aria-label={choiceGroup.label}>

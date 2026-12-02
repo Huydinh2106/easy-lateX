@@ -1,18 +1,30 @@
-import { History, SquarePen, Trash2, X } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
-import type { AiContextSnapshot } from "@easy-latex/shared-types";
+import { History, Settings, SquarePen, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { AiContextSnapshot, AiSelectionContext } from "@easy-latex/shared-types";
 import logoUrl from "../../assets/easy-latex-logo.svg";
 import { AiComposer } from "./AiComposer";
 import { AiMessageList } from "./AiMessageList";
+import { AiSettingsDialog } from "./AiSettingsDialog";
 import { useAiAgentController } from "./useAiAgentController";
+
+export interface AiQuickActionRequest {
+  id: number;
+  kind: "fix-compile";
+}
 
 export interface AiChatPanelProps {
   context?: AiContextSnapshot | undefined;
   accountId?: string | null | undefined;
   accountName?: string | null | undefined;
   hidden?: boolean;
+  pendingSelection?: AiSelectionContext | null | undefined;
+  selectionNonce?: number | undefined;
+  onClearSelection?: (() => void) | undefined;
+  pendingQuickAction?: AiQuickActionRequest | null | undefined;
+  onConsumeQuickAction?: (() => void) | undefined;
   onBeforeSend?: (() => Promise<boolean> | boolean) | undefined;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onOpenPdf?: (() => void) | undefined;
   onSignIn?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
 }
@@ -48,17 +60,26 @@ export function AiChatPanel({
   accountId,
   accountName,
   hidden = false,
+  pendingSelection = null,
+  selectionNonce,
+  onClearSelection,
+  pendingQuickAction = null,
+  onConsumeQuickAction,
   onBeforeSend,
   onOpenFile,
+  onOpenPdf,
   onSignIn,
   onClose
 }: AiChatPanelProps) {
   const [draft, setDraft] = useState("");
+  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const historyId = useId();
   const historyControl = useRef<HTMLDivElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const historyPopup = useRef<HTMLElement>(null);
+  const lastHandledQuickActionId = useRef<number>(0);
   const controller = useAiAgentController({ context, accountId, beforeSend: onBeforeSend });
 
   const inActiveThread = controller.messages.length > 0;
@@ -68,9 +89,17 @@ export function AiChatPanel({
     .find(item => item.role === "assistant" && item.providerLabel)?.providerLabel;
 
   const homeGreeting = buildHomeGreeting(accountName, controller.sessions.length > 0);
+  const scope = context?.workspaceScope ?? "";
 
   useEffect(() => {
-    if (hidden) setHistoryOpen(false);
+    setAttachedFiles([]);
+  }, [scope]);
+
+  useEffect(() => {
+    if (hidden) {
+      setHistoryOpen(false);
+      setSettingsOpen(false);
+    }
   }, [hidden]);
 
   useEffect(() => {
@@ -93,11 +122,40 @@ export function AiChatPanel({
   const handleSend = async () => {
     if (!draft.trim()) return;
     setHistoryOpen(false);
-    const sent = await controller.sendMessage(draft);
+    const sent = await controller.sendMessage(draft, {
+      selection: pendingSelection,
+      attachedFiles
+    });
     if (sent) {
       setDraft("");
+      setAttachedFiles([]);
+      onClearSelection?.();
     }
   };
+
+  const handleFixCompileErrors = useCallback(async () => {
+    if (controller.streaming || !controller.status.available) return;
+    setHistoryOpen(false);
+    const errorCount = context?.diagnostics?.filter(item => item.severity === "error").length ?? 0;
+    const prompt = errorCount > 0
+      ? `Hãy đọc ${errorCount} lỗi biên dịch hiện tại trong dự án, sửa các lỗi LaTeX liên quan và biên dịch lại để kiểm tra kết quả PDF.`
+      : "Hãy kiểm tra lỗi biên dịch hiện tại trong dự án, sửa lỗi LaTeX nếu có và biên dịch lại để tạo PDF.";
+    await controller.sendMessage(prompt, {
+      modeOverride: "agent",
+      attachedFiles
+    });
+    setAttachedFiles([]);
+  }, [attachedFiles, context?.diagnostics, controller]);
+
+  useEffect(() => {
+    if (!pendingQuickAction || pendingQuickAction.id === lastHandledQuickActionId.current) return;
+    if (controller.statusLoading) return;
+    lastHandledQuickActionId.current = pendingQuickAction.id;
+    onConsumeQuickAction?.();
+    if (pendingQuickAction.kind === "fix-compile") {
+      void handleFixCompileErrors();
+    }
+  }, [pendingQuickAction, controller.statusLoading, onConsumeQuickAction, handleFixCompileErrors]);
 
   const handleOpenSession = (sessionId: string) => {
     closeHistory();
@@ -199,6 +257,22 @@ export function AiChatPanel({
               <SquarePen aria-hidden="true" />
             </button>
           ) : null}
+          {controller.connected ? (
+            <button
+              type="button"
+              className="ai-header-button"
+              aria-label="AI settings"
+              aria-haspopup="dialog"
+              title="Cài đặt AI"
+              disabled={controller.streaming}
+              onClick={() => {
+                setHistoryOpen(false);
+                setSettingsOpen(true);
+              }}
+            >
+              <Settings aria-hidden="true" />
+            </button>
+          ) : null}
           {onClose ? (
             <button
               className="ai-header-button preview-close"
@@ -220,7 +294,9 @@ export function AiChatPanel({
           revertingTurnId={controller.revertingTurnId}
           onSignIn={onSignIn}
           onOpenFile={onOpenFile}
+          onOpenPdf={onOpenPdf}
           onResolveApproval={(approvalId, approved) => void controller.resolveApproval(approvalId, approved)}
+          onResolveOutline={decision => void controller.resolveOutline(decision)}
           onRevertCheckpoint={(turnId, messageId) => void controller.revertCheckpoint(turnId, messageId)}
         />
       ) : (
@@ -247,6 +323,7 @@ export function AiChatPanel({
         onSend={() => void handleSend()}
         onStop={() => void controller.stop()}
         onRetryStatus={() => void controller.refreshStatus()}
+        onFixCompileErrors={() => void handleFixCompileErrors()}
         onSignIn={onSignIn}
         connected={controller.connected}
         status={controller.status}
@@ -257,7 +334,22 @@ export function AiChatPanel({
         error={controller.error}
         context={context}
         activeProviderLabel={lastProviderLabel}
+        providerSource={controller.settings.providerSource}
+        selection={pendingSelection}
+        onClearSelection={onClearSelection}
+        attachedFiles={attachedFiles}
+        onAttachFile={filePath => setAttachedFiles(prev => (prev.includes(filePath) ? prev : [...prev, filePath]))}
+        onRemoveAttachedFile={filePath => setAttachedFiles(prev => prev.filter(item => item !== filePath))}
+        focusNonce={selectionNonce}
       />
+
+      {settingsOpen && !hidden ? (
+        <AiSettingsDialog
+          settings={controller.settings}
+          onSave={controller.updateSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
     </section>
   );
 }

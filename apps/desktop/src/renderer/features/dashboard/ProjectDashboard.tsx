@@ -11,6 +11,8 @@ import {
   LogIn,
   LogOut,
   LockKeyhole,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   RefreshCw,
   Search,
@@ -18,7 +20,7 @@ import {
   User,
   X
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Account, RecentProject } from "@easy-latex/shared-types";
 
 import logoUrl from "../../assets/easy-latex-icon.svg";
@@ -43,6 +45,8 @@ interface ProjectDashboardProps {
   account: Account | null;
   sessionPersistence?: "secure" | "memory" | undefined;
   busy: boolean;
+  sidebarCollapsed: boolean;
+  onToggleSidebar(): void;
   onSignIn(): void;
   onSignOut(): void;
   recentProjects: RecentProject[];
@@ -75,10 +79,14 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
   const accountMenuRef = useRef<HTMLDivElement>(null);
   const backfilledPathsRef = useRef<Set<string>>(new Set());
-  const { onProjectCoverSaved } = props;
+  const { busy, onDismissError, onOpenProject, onProjectCoverSaved } = props;
+  const macMenu = window.macMenu;
+  const sidebarCollapsed = Boolean(macMenu && props.sidebarCollapsed);
+  const sidebarToggleLabel = sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar";
+  const sidebarLabelClass = sidebarCollapsed ? "visually-hidden" : undefined;
 
   const total = props.recentProjects.length;
-  const shortcutLabel = navigator.userAgent.includes("Mac") ? "⌘N" : "Ctrl N";
+  const shortcutLabel = macMenu ? "⌘N" : "Ctrl N";
 
   const projects = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
@@ -157,31 +165,40 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
     };
   }, [accountMenuOpen]);
 
+  const newProject = useCallback(() => {
+    setLastAttempt(null);
+    onDismissError();
+    setProjectName("");
+    setCreateOpen(true);
+  }, [onDismissError]);
+
+  const canOpenProjects = !busy && !createOpen;
   useEffect(() => {
+    if (!macMenu) return;
+    void macMenu.update({ screen: "projects", canOpenProjects })
+      .catch(error => console.error("Could not update the macOS menu", error));
+  }, [macMenu, canOpenProjects]);
+
+  useEffect(() => {
+    if (macMenu) return macMenu.onCommand(command => {
+      if (!canOpenProjects) return;
+      if (command === "newProject") newProject();
+      if (command === "openProject") void onOpenProject();
+    });
     const handleShortcut = (event: KeyboardEvent): void => {
-      if (props.busy) return;
+      if (busy) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "n") {
         event.preventDefault();
-        setLastAttempt(null);
-        props.onDismissError();
-        setProjectName("");
-        setCreateOpen(true);
+        newProject();
       }
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [props.onDismissError, props.busy]);
+  }, [macMenu, busy, canOpenProjects, newProject, onOpenProject]);
 
   const openRecent = async (workspacePath: string): Promise<void> => {
     setLastAttempt(workspacePath);
     await props.onOpenRecent(workspacePath);
-  };
-
-  const newProject = (): void => {
-    setLastAttempt(null);
-    props.onDismissError();
-    setProjectName("");
-    setCreateOpen(true);
   };
 
   const createProject = async (event: React.FormEvent): Promise<void> => {
@@ -194,26 +211,42 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
   };
 
   return (
-    <div className="dashboard-shell">
-      <aside className="dashboard-sidebar">
+    <div className={sidebarCollapsed ? "dashboard-shell dashboard-sidebar-collapsed" : "dashboard-shell"}>
+      <aside id="dashboard-sidebar" className="dashboard-sidebar">
         <div className="dashboard-brand">
           <img className="dashboard-brand-mark" src={logoUrl} alt="" />
           <strong>Easy LaTeX</strong>
+          {macMenu ? (
+            <button
+              className="button dashboard-sidebar-toggle"
+              type="button"
+              aria-controls="dashboard-sidebar"
+              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarToggleLabel}
+              title={sidebarToggleLabel}
+              onClick={() => {
+                setAccountMenuOpen(false);
+                props.onToggleSidebar();
+              }}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+            </button>
+          ) : null}
         </div>
 
         <nav className="dashboard-nav" aria-label="Workspace">
           <span className="dashboard-nav-label">Workspace</span>
-          <button className="dashboard-nav-item" type="button" aria-current="page">
+          <button className="dashboard-nav-item" type="button" aria-current="page" title={sidebarCollapsed ? "Projects" : undefined}>
             <FileText aria-hidden="true" />
-            <span>Projects</span>
+            <span className={sidebarLabelClass}>Projects</span>
           </button>
           <button className="dashboard-nav-item" type="button" disabled title="Starred projects are not enabled yet">
             <Star aria-hidden="true" />
-            <span>Starred</span>
+            <span className={sidebarLabelClass}>Starred</span>
           </button>
           <button className="dashboard-nav-item" type="button" disabled title="Project templates are not enabled yet">
             <GraduationCap aria-hidden="true" />
-            <span>Templates</span>
+            <span className={sidebarLabelClass}>Templates</span>
           </button>
         </nav>
 
@@ -256,6 +289,7 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
                 type="button"
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
+                aria-label={sidebarCollapsed ? props.account.displayName : undefined}
                 onClick={() => setAccountMenuOpen((prev) => !prev)}
                 title="Account menu"
               >
@@ -278,10 +312,11 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
                 className="button button-secondary dashboard-signin-btn"
                 type="button"
                 disabled={props.busy}
+                title={sidebarCollapsed ? "Sign in" : undefined}
                 onClick={props.onSignIn}
               >
                 <LogIn aria-hidden="true" />
-                <span>Sign in</span>
+                <span className={sidebarLabelClass}>Sign in</span>
               </button>
             </div>
           )}

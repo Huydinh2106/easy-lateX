@@ -1,6 +1,6 @@
 import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AlignCenter, ArrowUpRight, Bold, Braces, ChevronDown, ChevronRight, FileCode2, FileText, FolderOpen, GripVertical, Image, Images, Italic, List, ListOrdered, LockKeyhole, Plus, Redo2, Sigma, Table2, TableOfContents, Trash2, Undo2, Underline, Waypoints, type LucideIcon } from 'lucide-react';
+import { AlignCenter, ArrowUpRight, Bold, Braces, ChevronDown, ChevronRight, FileCode2, FileText, FolderOpen, GripVertical, Image, Images, Italic, List, ListOrdered, LockKeyhole, Plus, Redo2, Sigma, Sparkles, Table2, TableOfContents, Trash2, Undo2, Underline, Waypoints, type LucideIcon } from 'lucide-react';
 import { canMoveVisualBlock, escapeListItemContent, moveVisualBlock, planVisualMove, visualSections, visualHeadingNumbers, parseVisualDocument, parseDocumentDetails, parseInline, parseVisualMedia, replaceVisualRange, setVisualStyle, setVisualList, insertVisualParagraph, splitVisualBlock, mergeVisualBlocks, type InlineNode, type VisualBlock, type VisualDrop, type VisualMove } from '@easy-latex/latex';
 import type { LatexEditorHandle } from '../LatexEditor';
 import { DocumentDetails, documentTitle } from './DocumentDetails';
@@ -38,6 +38,7 @@ interface Props {
   onOpenProjectFile?(path: string): void;
   onCursorLineChange?: ((line: number) => void) | undefined;
   onSyncToPdf?: ((line?: number, column?: number) => void) | undefined;
+  onEditWithAi?: ((range: { from: number; to: number; label?: string }) => void) | undefined;
   layout?: ArticleLayout | null;
   toolbarHost?: HTMLElement | null;
   canEditRange?: ((from: number, to: number) => boolean) | undefined;
@@ -320,6 +321,7 @@ interface BlockMenu {
   snapshot: string;
   sourcePath: string;
   deletion: {range: {from: number; to: number}; label: string} | null;
+  aiRange: {from: number; to: number; label: string} | null;
   pdfOffset: number | null;
   pdfExactColumn: boolean;
   returnFocus: HTMLElement | null;
@@ -430,7 +432,7 @@ function foldableSectionKeys(source: string, blocks: VisualBlock[], sections: Re
   return keys;
 }
 
-export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function VisualEditor({value, path, sourcePath = path, sourceValue = value, projectSource, extractSource, readOnly = false, onChange, onSave, onOpenCode, onCursorLineChange, onSyncToPdf, projectFiles, onOpenProjectFile, layout = null, toolbarHost, canEditRange, defaultInsertOffset = null, onSourcePosition, media, mediaEnabled = true, mediaSourceAt}, forwardedRef) {
+export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function VisualEditor({value, path, sourcePath = path, sourceValue = value, projectSource, extractSource, readOnly = false, onChange, onSave, onOpenCode, onCursorLineChange, onSyncToPdf, onEditWithAi, projectFiles, onOpenProjectFile, layout = null, toolbarHost, canEditRange, defaultInsertOffset = null, onSourcePosition, media, mediaEnabled = true, mediaSourceAt}, forwardedRef) {
   const [pendingParagraph, setPendingParagraph] = useState<number | null>(null);
   const pendingParagraphRef = useRef<number | null>(null);
   const pendingScaffold = useRef<number | null>(null);
@@ -1137,18 +1139,66 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       : null;
     const pdfTarget = onSyncToPdf ? sourceOffsetAt(index, block, event) : null;
     const pdfOffset = pdfTarget ? pdfTarget.offset : null;
-    if (!deletion && pdfOffset === null) return;
+    const sectionRange = block.kind === 'heading' ? sections.get(index) : undefined;
+    const aiEnd = sectionRange
+      ? (documentModel.blocks[sectionRange.endIndex - 1]?.to ?? block.to)
+      : block.to;
+    const aiRange = !readOnly && onEditWithAi
+      ? {
+          from: block.from,
+          to: aiEnd,
+          label: sectionRange ? 'Sửa mục này với AI' : 'Sửa phần này với AI'
+        }
+      : null;
+    if (!deletion && pdfOffset === null && !aiRange) return;
     event.preventDefault();
     const row = event.currentTarget;
     const bounds = row.getBoundingClientRect();
     const anchored = event.clientX !== 0 || event.clientY !== 0;
     const focused = document.activeElement;
+    const itemCount = (pdfOffset !== null ? 1 : 0) + (aiRange ? 1 : 0) + (deletion ? 1 : 0);
     setBlockMenu({
-      index, deletion, pdfOffset, pdfExactColumn: pdfTarget?.hasExactColumn ?? false, snapshot: value, sourcePath,
-      x: Math.max(0, Math.min(anchored ? event.clientX : bounds.left, window.innerWidth - 180)),
-      y: Math.max(0, Math.min(anchored ? event.clientY : bounds.top, window.innerHeight - (deletion && pdfOffset !== null ? 75 : 48))),
+      index, deletion, aiRange, pdfOffset, pdfExactColumn: pdfTarget?.hasExactColumn ?? false, snapshot: value, sourcePath,
+      x: Math.max(0, Math.min(anchored ? event.clientX : bounds.left, window.innerWidth - 200)),
+      y: Math.max(0, Math.min(anchored ? event.clientY : bounds.top, window.innerHeight - (itemCount * 36 + 12))),
       returnFocus: focused instanceof HTMLElement && row.contains(focused) ? focused : hosts.current.get(index) ?? row.querySelector('button')
     });
+  };
+
+  const editWithAiFromMenu = () => {
+    if (!blockMenu?.aiRange) return;
+    const target = blockMenu.aiRange;
+    setBlockMenu(null);
+    if (blockMenu.snapshot !== latest.current || blockMenu.sourcePath !== sourcePath) return;
+    onEditWithAi?.(target);
+  };
+
+  const editCurrentSelectionWithAi = () => {
+    if (readOnly || !onEditWithAi) return;
+    if (active !== null && activeBlock) {
+      const host = hosts.current.get(active);
+      const selection = window.getSelection();
+      const liveRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      const range = liveRange && host?.contains(liveRange.commonAncestorContainer)
+        ? liveRange
+        : savedSelection.current && host?.contains(savedSelection.current.commonAncestorContainer)
+          ? savedSelection.current
+          : null;
+      if (host && range && !range.collapsed && activeBlock.kind !== 'protected') {
+        const startRel = inlineSourceOffset(host, range.startContainer, range.startOffset);
+        const endRel = inlineSourceOffset(host, range.endContainer, range.endOffset);
+        if (startRel !== null && endRel !== null && endRel > startRel) {
+          onEditWithAi({
+            from: activeBlock.contentFrom + startRel,
+            to: activeBlock.contentFrom + endRel
+          });
+          return;
+        }
+      }
+      const sectionRange = activeBlock.kind === 'heading' ? sections.get(active) : undefined;
+      const to = sectionRange ? (documentModel.blocks[sectionRange.endIndex - 1]?.to ?? activeBlock.to) : activeBlock.to;
+      onEditWithAi({ from: activeBlock.from, to });
+    }
   };
 
   const jumpToPdfFromMenu = () => {
@@ -1375,6 +1425,20 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
       </div>
       <button className="visual-tool visual-formula-trigger" type="button" aria-haspopup="dialog" aria-label="Formula" title="Formula" disabled={readOnly || !documentModel.complete}
         onMouseDown={event => event.preventDefault()} onClick={openNewFormula}><Sigma aria-hidden="true"/><span>Formula</span></button>
+      {onEditWithAi ? (
+        <button
+          className="visual-tool visual-ai-trigger"
+          type="button"
+          aria-label="Sửa phần này với AI"
+          title="Sửa vùng chọn hoặc đoạn đang chọn với AI"
+          disabled={readOnly || (!selectionExists && !activeBlock)}
+          onMouseDown={event => event.preventDefault()}
+          onClick={editCurrentSelectionWithAi}
+        >
+          <Sparkles aria-hidden="true" />
+          <span>Sửa với AI</span>
+        </button>
+      ) : null}
     </div>;
 
   const listNumbers = useMemo(() => {
@@ -1589,6 +1653,7 @@ export const VisualEditor = forwardRef<VisualEditorHandle, Props>(function Visua
           blockMenu.returnFocus?.focus({preventScroll: true});
         }}>
         {blockMenu.pdfOffset !== null && <button type="button" role="menuitem" onClick={jumpToPdfFromMenu}><ArrowUpRight aria-hidden="true"/>Go to PDF</button>}
+        {blockMenu.aiRange && !readOnly && <button type="button" role="menuitem" onClick={editWithAiFromMenu}><Sparkles aria-hidden="true"/>{blockMenu.aiRange.label}</button>}
         {blockMenu.deletion && !readOnly && <button className="context-danger" type="button" role="menuitem" onClick={deleteBlockFromMenu}><Trash2 aria-hidden="true"/>{blockMenu.deletion.label}</button>}
       </div>, document.body)}
     <div className="visual-footer"><span>{wordCount} {wordCount === 1 ? 'word' : 'words'}</span><span>Final layout in PDF</span></div>

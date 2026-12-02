@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  FileText,
   Loader2,
   ShieldAlert
 } from "lucide-react";
@@ -15,6 +16,7 @@ import { AiDiffView } from "./AiDiffView";
 interface Props {
   toolCall: AiToolCallRecord;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onOpenPdf?: (() => void) | undefined;
 }
 
 function StatusIcon({ status }: { status: AiToolCallRecord["status"] }) {
@@ -32,10 +34,15 @@ function StatusIcon({ status }: { status: AiToolCallRecord["status"] }) {
   }
 }
 
-export function AiToolCallCard({ toolCall, onOpenFile }: Props) {
+export function AiToolCallCard({ toolCall, onOpenFile, onOpenPdf }: Props) {
   const [diffOpen, setDiffOpen] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const hasDiff = Boolean(toolCall.diff && toolCall.diff.hunks.length > 0);
   const canJump = Boolean(onOpenFile && toolCall.targetPath && toolCall.diff?.kind !== "deleted" && toolCall.name !== "delete_path");
+  const compileInfo = toolCall.compile;
+  const compileDiagnostics = compileInfo?.diagnostics ?? [];
+  const hasCompileDiagnostics = compileDiagnostics.length > 0;
+  const canViewPdf = Boolean(onOpenPdf && compileInfo?.pdfUrl);
 
   return (
     <div className={`ai-tool-card ai-tool-card-${toolCall.status}`}>
@@ -54,6 +61,30 @@ export function AiToolCallCard({ toolCall, onOpenFile }: Props) {
           >
             {toolCall.targetPath.split("/").at(-1)}
             {toolCall.targetLine ? `:${toolCall.targetLine}` : ""}
+          </button>
+        ) : null}
+
+        {canViewPdf ? (
+          <button
+            type="button"
+            className="ai-tool-pdf-btn"
+            onClick={onOpenPdf}
+            title="Mở bản xem trước PDF"
+          >
+            <FileText aria-hidden="true" />
+            <span>Xem PDF</span>
+          </button>
+        ) : null}
+
+        {hasCompileDiagnostics ? (
+          <button
+            type="button"
+            className="ai-tool-diff-toggle"
+            aria-expanded={diagOpen}
+            onClick={() => setDiagOpen(prev => !prev)}
+          >
+            {diagOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span>Chi tiết lỗi</span>
           </button>
         ) : null}
 
@@ -81,7 +112,28 @@ export function AiToolCallCard({ toolCall, onOpenFile }: Props) {
         </div>
       ) : null}
 
-      {toolCall.status === "error" && toolCall.errorMessage ? (
+      {diagOpen && hasCompileDiagnostics ? (
+        <ul className="ai-compile-diag-list">
+          {compileDiagnostics.slice(0, 8).map((diag, idx) => (
+            <li key={`${diag.severity}-${diag.file ?? "build"}-${diag.line ?? 0}-${idx}`} className={`ai-compile-diag-${diag.severity}`}>
+              {diag.file && onOpenFile ? (
+                <button
+                  type="button"
+                  className="ai-approval-ref-link"
+                  onClick={() => onOpenFile(diag.file!, diag.line)}
+                >
+                  {diag.file}{diag.line ? `:${diag.line}` : ""}
+                </button>
+              ) : diag.file ? (
+                <code>{diag.file}{diag.line ? `:${diag.line}` : ""}</code>
+              ) : null}
+              <span>{diag.message}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {toolCall.status === "error" && toolCall.errorMessage && !compileInfo ? (
         <div className="ai-tool-error-note">{toolCall.errorMessage}</div>
       ) : null}
 

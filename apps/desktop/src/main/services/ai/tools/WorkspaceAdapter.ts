@@ -1,6 +1,7 @@
 import { lstat, readFile, readdir, realpath, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
+  CompileOptions,
   CompileResult,
   Diagnostic,
   FileContent,
@@ -33,6 +34,8 @@ export interface WorkspacePathInfo {
 
 export interface CompileDiagnosticsSource {
   getLastResult(): CompileResult | null;
+  build?(options?: CompileOptions): Promise<CompileResult>;
+  cancel?(): Promise<boolean>;
 }
 
 export interface WorkspaceAdapter {
@@ -54,6 +57,9 @@ export interface WorkspaceAdapter {
   setRootDocument(rootDocument: string): Promise<Project>;
   setCompilerEngine(engine: LatexEngine): Promise<LatexEngine>;
   getLatestDiagnostics(): Promise<Diagnostic[]>;
+  canCompile(): boolean;
+  compileProject(options?: CompileOptions): Promise<CompileResult>;
+  cancelCompile(): Promise<boolean>;
   inspectPath(relativePath: string): Promise<WorkspacePathInfo>;
   collectSubtreeEntries(relativePath: string): Promise<{ files: string[]; directories: string[] }>;
   ensureInternalDirectory(relativePath: string): Promise<string>;
@@ -298,6 +304,22 @@ export class LocalWorkspaceAdapter implements WorkspaceAdapter {
     const last = this.compiler?.getLastResult();
     if (!last) return Promise.resolve([]);
     return Promise.resolve([...last.errors, ...last.warnings]);
+  }
+
+  canCompile(): boolean {
+    return typeof this.compiler?.build === "function";
+  }
+
+  compileProject(options?: CompileOptions): Promise<CompileResult> {
+    if (!this.compiler?.build) {
+      return Promise.reject(new Error("LaTeX compiler is not available in this workspace"));
+    }
+    return this.compiler.build(options);
+  }
+
+  cancelCompile(): Promise<boolean> {
+    if (!this.compiler?.cancel) return Promise.resolve(false);
+    return this.compiler.cancel();
   }
 
   async inspectPath(relativePath: string): Promise<WorkspacePathInfo> {

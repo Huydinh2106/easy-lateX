@@ -12,13 +12,18 @@ import {
 } from "@easy-latex/latex";
 import type {
   AiApprovalKind,
+  AiApprovalPolicy,
   AiApprovalReference,
   AiApprovalRequest,
+  AiCompileToolInfo,
   AiContextSnapshot,
   AiFileDiff,
   AiFileMutation,
+  AiOutlineProposal,
+  AiOutlineSection,
   AiProjectConfigMutation,
   AiToolDefinition,
+  CompileResult,
   Diagnostic,
   LatexEngine
 } from "@easy-latex/shared-types";
@@ -53,6 +58,25 @@ export interface ApprovalDecision {
   reason?: string | undefined;
 }
 
+export interface CompileTracker {
+  attempts: number;
+  failedAttempts: number;
+  maxRetries: number;
+}
+
+export interface OutlinePromptPayload {
+  title: string;
+  summary?: string | undefined;
+  compilerEngine?: LatexEngine | undefined;
+  targetFiles?: string[] | undefined;
+  sections: AiOutlineSection[];
+}
+
+export interface OutlineDecision {
+  approved: boolean;
+  proposal: AiOutlineProposal;
+}
+
 export interface ToolExecutionContext {
   runId: string;
   sessionId: string;
@@ -61,8 +85,12 @@ export interface ToolExecutionContext {
   contextSnapshot?: AiContextSnapshot | undefined;
   checkpoint: TurnCheckpointSession;
   signal: AbortSignal;
+  approvalPolicy?: AiApprovalPolicy | undefined;
+  compileTracker?: CompileTracker | undefined;
   requestApproval(payload: ApprovalPromptPayload): Promise<ApprovalDecision>;
+  requestOutlineApproval?(payload: OutlinePromptPayload): Promise<OutlineDecision>;
   emitMutation(mutation: AiFileMutation, projectConfig?: AiProjectConfigMutation): void;
+  emitCompileResult?(result: CompileResult, summary: AiCompileToolInfo): void;
 }
 
 export interface ToolExecutionResult {
@@ -76,6 +104,9 @@ export interface ToolExecutionResult {
   removedLines?: number | undefined;
   diff?: AiFileDiff | undefined;
   warnings?: string[] | undefined;
+  compile?: AiCompileToolInfo | undefined;
+  outlineApproved?: boolean | undefined;
+  outlineRejected?: boolean | undefined;
 }
 
 const listProjectFilesSchema = z.object({
@@ -141,6 +172,26 @@ const deleteSectionOrBlockSchema = z.object({
 const deletePathSchema = z.object({
   path: z.string().min(1).max(1024),
   reason: z.string().max(500).optional()
+});
+
+const compileProjectSchema = z.object({
+  engine: z.enum(["pdflatex", "xelatex", "lualatex"]).optional(),
+  rootDocument: z.string().min(1).max(1024).optional()
+});
+
+const outlineSectionInputSchema = z.object({
+  id: z.string().max(64).optional(),
+  level: z.enum(["chapter", "section", "subsection"]).default("section"),
+  title: z.string().min(1).max(300),
+  notes: z.string().max(1000).optional()
+});
+
+const proposeOutlineSchema = z.object({
+  title: z.string().min(1).max(300),
+  summary: z.string().max(1500).optional(),
+  compilerEngine: z.enum(["pdflatex", "xelatex", "lualatex"]).optional(),
+  targetFiles: z.array(z.string().min(1).max(512)).max(32).optional(),
+  sections: z.array(outlineSectionInputSchema).min(1).max(60)
 });
 
 const TOOL_DEFINITIONS: AiToolDefinition[] = [
@@ -298,6 +349,135 @@ const TOOL_DEFINITIONS: AiToolDefinition[] = [
   }
 ];
 
+const COMPILE_TOOL_DEFINITION: AiToolDefinition = {
+  name: "compile_project",
+  description: "Compile the LaTeX project in the offline Docker TeX Live 2026 compiler and return structured errors, warnings, and a filtered log excerpt. Supports up to 3 auto-fix retries per turn.",
+  parameters: {
+    type: "object",
+    properties: {
+      engine: {
+        type: "string",
+        enum: ["pdflatex", "xelatex", "lualatex"],
+        description: "Optional compiler engine override. Defaults to the project's configured engine."
+      },
+      rootDocument: {
+        type: "string",
+        description: "Optional relative path to the root .tex document to compile."
+      }
+    }
+  }
+};
+
+const PROPOSE_OUTLINE_TOOL_DEFINITION: AiToolDefinition = {
+  name: "propose_outline",
+  description: "Present a structured document outline to the user for review, editing, and approval before writing any LaTeX files.",
+  parameters: {
+    type: "object",
+    properties: {
+      title: { type: "string", description: "Proposed document title." },
+      summary: { type: "string", description: "Brief explanation of document class, packages, and structure." },
+      compilerEngine: {
+        type: "string",
+        enum: ["pdflatex", "xelatex", "lualatex"],
+        description: "Recommended LaTeX compiler engine."
+      },
+      targetFiles: {
+        type: "array",
+        items: { type: "string" },
+        description: "Planned project-relative files to create or update (e.g. ['main.tex', 'sections/intro.tex'])."
+      },
+      sections: {
+        type: "array",
+        description: "Ordered list of sections/chapters/subsections for the document.",
+        items: {
+          type: "object",
+          properties: {
+            level: { type: "string", enum: ["chapter", "section", "subsection"] },
+            title: { type: "string", description: "Heading title." },
+            notes: { type: "string", description: "Key points or content planned for this section." }
+          },
+          required: ["level", "title"]
+        }
+      }
+    },
+    required: ["title", "sections"]
+  }
+};
+
+const READ_ONLY_TOOL_NAMES = new Set([
+  "list_project_files",
+  "read_file",
+  "search_project",
+  "get_document_outline",
+  "get_compile_diagnostics"
+]);
+
+export function filterCompileLog(rawLog: string, maxLines = 60, maxChars = 3500): string {
+  const cleaned = normalizeLf(rawLog);
+  if (!cleaned.trim()) return "";
+  const lines = cleaned.split("\n");
+
+  const errorPattern = /^!|^l\.\d+|^[^:\s][^:]*\.tex:\d+:|LaTeX Error:|Package .+ Error:|Class .+ Error:|Runaway argument|Emergency stop|Fatal error|Undefined control sequence|Missing .* inserted|Extra \\|Paragraph ended before/;
+  const warningPattern = /LaTeX Warning:|Package .+ Warning:|Class .+ Warning:|Citation .+ undefined|Reference .+ undefined/;
+
+  const picked = new Set<number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (errorPattern.test(line)) {
+      for (let offset = 0; offset <= 2; offset += 1) {
+        const idx = i + offset;
+        if (idx >= 0 && idx < lines.length) picked.add(idx);
+      }
+    } else if (warningPattern.test(line)) {
+      picked.add(i);
+    }
+  }
+
+  let outputLines: string[];
+  if (picked.size > 0) {
+    const sorted = [...picked].sort((a, b) => a - b);
+    outputLines = [];
+    let prev = -2;
+    for (const idx of sorted) {
+      if (outputLines.length >= maxLines) break;
+      if (prev >= 0 && idx > prev + 1) outputLines.push("...");
+      outputLines.push(lines[idx] ?? "");
+      prev = idx;
+    }
+  } else {
+    outputLines = lines.filter(line => line.trim().length > 0).slice(-Math.min(40, maxLines));
+  }
+
+  let joined = outputLines.join("\n").trim();
+  if (joined.length > maxChars) {
+    joined = `${joined.slice(0, maxChars)}\n... [log truncated]`;
+  }
+  return joined;
+}
+
+export function buildOutlineProposal(
+  context: Pick<ToolExecutionContext, "runId" | "sessionId" | "messageId">,
+  payload: OutlinePromptPayload
+): AiOutlineProposal {
+  return {
+    id: randomUUID(),
+    runId: context.runId,
+    sessionId: context.sessionId,
+    messageId: context.messageId,
+    title: payload.title,
+    ...(payload.summary ? { summary: payload.summary } : {}),
+    ...(payload.compilerEngine ? { compilerEngine: payload.compilerEngine } : {}),
+    ...(payload.targetFiles && payload.targetFiles.length > 0 ? { targetFiles: payload.targetFiles } : {}),
+    sections: payload.sections.map((section, idx) => ({
+      id: section.id || `sec-${idx + 1}`,
+      level: section.level,
+      title: section.title,
+      ...(section.notes ? { notes: section.notes } : {})
+    })),
+    status: "pending"
+  };
+}
+
 function detectLineEnding(text: string): "\r\n" | "\n" {
   return text.includes("\r\n") ? "\r\n" : "\n";
 }
@@ -429,11 +609,26 @@ export function buildApprovalRequest(
   };
 }
 
+export interface ToolDefinitionOptions {
+  phase?: "outline-planning" | "full" | undefined;
+  allowCompile?: boolean | undefined;
+}
+
 export class LatexToolRegistry {
   constructor(private readonly adapter: WorkspaceAdapter) {}
 
-  getDefinitions(): AiToolDefinition[] {
-    return TOOL_DEFINITIONS;
+  getDefinitions(options: ToolDefinitionOptions = {}): AiToolDefinition[] {
+    if (options.phase === "outline-planning") {
+      return [
+        ...TOOL_DEFINITIONS.filter(def => READ_ONLY_TOOL_NAMES.has(def.name)),
+        PROPOSE_OUTLINE_TOOL_DEFINITION
+      ];
+    }
+    const defs = [...TOOL_DEFINITIONS];
+    if (options.allowCompile !== false && this.adapter.canCompile()) {
+      defs.push(COMPILE_TOOL_DEFINITION);
+    }
+    return defs;
   }
 
   describePendingCall(name: string, rawArgs: Record<string, unknown>): { summary: string; targetPath?: string | undefined } {
@@ -474,6 +669,17 @@ export class LatexToolRegistry {
         return { summary: targetPath ? `Xóa đoạn trong ${targetPath}` : "Xóa đoạn nội dung", ...(targetPath ? { targetPath } : {}) };
       case "delete_path":
         return { summary: targetPath ? `Xóa ${targetPath}` : "Xóa tệp/thư mục", ...(targetPath ? { targetPath } : {}) };
+      case "compile_project": {
+        const engine = typeof rawArgs.engine === "string" ? rawArgs.engine : "";
+        return {
+          summary: engine ? `Đang biên dịch (${engine})…` : "Đang biên dịch dự án LaTeX…",
+          ...(targetPath ? { targetPath } : {})
+        };
+      }
+      case "propose_outline": {
+        const title = typeof rawArgs.title === "string" ? rawArgs.title.slice(0, 48) : "";
+        return { summary: title ? `Đề xuất dàn ý: ${title}` : "Đề xuất dàn ý tài liệu" };
+      }
       default:
         return { summary: `Thực thi ${name}` };
     }
@@ -515,6 +721,10 @@ export class LatexToolRegistry {
           return await this.runDeleteSectionOrBlock(deleteSectionOrBlockSchema.parse(rawArgs), ctx);
         case "delete_path":
           return await this.runDeletePath(deletePathSchema.parse(rawArgs), ctx);
+        case "compile_project":
+          return await this.runCompileProject(compileProjectSchema.parse(rawArgs), ctx);
+        case "propose_outline":
+          return await this.runProposeOutline(proposeOutlineSchema.parse(rawArgs), ctx);
         default:
           return {
             output: JSON.stringify({ error: `Unknown tool: ${name}` }),
@@ -800,11 +1010,34 @@ export class LatexToolRegistry {
       throw new Error(`File "${normalized}" already exists. Use edit_file_patch for localized edits or write_file to replace it.`);
     }
 
+    const diff = computeUnifiedDiff(normalized, null, args.content, { kind: "created" });
+
+    if (ctx.approvalPolicy === "ask-every-edit") {
+      const decision = await ctx.requestApproval({
+        kind: "edit-approval",
+        toolCallId: ctx.toolCallId,
+        toolName: "create_file",
+        title: `Xác nhận tạo tệp ${normalized}`,
+        description: `Tạo tệp mới "${normalized}" (${diff.addedLines} dòng).`,
+        targetPath: normalized,
+        diff
+      });
+      if (!decision.approved) {
+        const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
+        return {
+          output: `User rejected creating "${normalized}".${reason}`,
+          summary: `Từ chối tạo ${normalized}`,
+          rejected: true,
+          targetPath: normalized,
+          diff
+        };
+      }
+    }
+
     await ctx.checkpoint.captureBefore(normalized);
     const { result, createdDirectories } = await this.adapter.createTextFile(normalized, args.content);
     ctx.checkpoint.recordCreatedDirectories(createdDirectories);
 
-    const diff = computeUnifiedDiff(normalized, null, args.content, { kind: "created" });
     const warnings = collectLatexWarnings(normalized, args.content);
 
     ctx.emitMutation({
@@ -870,9 +1103,32 @@ export class LatexToolRegistry {
       };
     }
 
+    const diff = computeUnifiedDiff(normalized, current.content, updated, { kind: "modified" });
+
+    if (ctx.approvalPolicy === "ask-every-edit") {
+      const decision = await ctx.requestApproval({
+        kind: "edit-approval",
+        toolCallId: ctx.toolCallId,
+        toolName: "edit_file_patch",
+        title: `Xác nhận sửa tệp ${normalized}`,
+        description: `Áp dụng chỉnh sửa vào "${normalized}" (+${diff.addedLines} -${diff.removedLines} dòng).`,
+        targetPath: normalized,
+        diff
+      });
+      if (!decision.approved) {
+        const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
+        return {
+          output: `User rejected patching "${normalized}".${reason}`,
+          summary: `Từ chối sửa ${normalized}`,
+          rejected: true,
+          targetPath: normalized,
+          diff
+        };
+      }
+    }
+
     await ctx.checkpoint.captureBefore(normalized);
     const writeResult = await this.adapter.writeTextFile(normalized, updated);
-    const diff = computeUnifiedDiff(normalized, current.content, updated, { kind: "modified" });
     const warnings = collectLatexWarnings(normalized, updated);
     const line = firstChangedLine(diff);
 
@@ -916,13 +1172,16 @@ export class LatexToolRegistry {
     const before = await this.adapter.readTextFile(normalized);
     const diff = computeUnifiedDiff(normalized, before.content, args.content, { kind: "modified" });
 
-    if (isLargeOverwrite(before.content, args.content, diff)) {
+    const largeOverwrite = isLargeOverwrite(before.content, args.content, diff);
+    if (largeOverwrite || ctx.approvalPolicy === "ask-every-edit") {
       const decision = await ctx.requestApproval({
-        kind: "large-overwrite",
+        kind: largeOverwrite ? "large-overwrite" : "edit-approval",
         toolCallId: ctx.toolCallId,
         toolName: "write_file",
-        title: `Xác nhận ghi đè lớn tệp ${normalized}`,
-        description: `Thao tác này sẽ thay đổi hoặc xóa hơn 50% nội dung hiện có của "${normalized}" (+${diff.addedLines} -${diff.removedLines} dòng).`,
+        title: largeOverwrite ? `Xác nhận ghi đè lớn tệp ${normalized}` : `Xác nhận ghi tệp ${normalized}`,
+        description: largeOverwrite
+          ? `Thao tác này sẽ thay đổi hoặc xóa hơn 50% nội dung hiện có của "${normalized}" (+${diff.addedLines} -${diff.removedLines} dòng).`
+          : `Ghi nội dung mới cho "${normalized}" (+${diff.addedLines} -${diff.removedLines} dòng).`,
         targetPath: normalized,
         diff
       });
@@ -931,7 +1190,7 @@ export class LatexToolRegistry {
         const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
         return {
           output: `User rejected overwriting "${normalized}".${reason} Use edit_file_patch for smaller localized edits or ask the user how to proceed.`,
-          summary: `Từ chối ghi đè ${normalized}`,
+          summary: `Từ chối ghi ${normalized}`,
           rejected: true,
           targetPath: normalized,
           diff
@@ -996,6 +1255,28 @@ export class LatexToolRegistry {
       beforeProject.rootDocument &&
       (beforeProject.rootDocument === source || beforeProject.rootDocument.startsWith(`${source}/`))
     );
+
+    if (ctx.approvalPolicy === "ask-every-edit") {
+      const decision = await ctx.requestApproval({
+        kind: "edit-approval",
+        toolCallId: ctx.toolCallId,
+        toolName: "move_or_rename_path",
+        title: `Xác nhận đổi tên ${source} → ${target}`,
+        description: `Di chuyển hoặc đổi tên "${source}" thành "${target}"${args.updateReferences !== false ? " và cập nhật các tham chiếu LaTeX liên quan" : ""}.`,
+        targetPath: target,
+        isDirectory: sourceInfo.kind === "directory",
+        isRootDocument: affectsRoot
+      });
+      if (!decision.approved) {
+        const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
+        return {
+          output: `User rejected moving "${source}" to "${target}".${reason}`,
+          summary: `Từ chối đổi tên ${source}`,
+          rejected: true,
+          targetPath: source
+        };
+      }
+    }
 
     const subtree = await this.adapter.collectSubtreeEntries(source);
     await ctx.checkpoint.captureBefore(source);
@@ -1075,6 +1356,28 @@ export class LatexToolRegistry {
   ): Promise<ToolExecutionResult> {
     if (!args.rootDocument && !args.compilerEngine) {
       throw new Error("Provide at least one of rootDocument or compilerEngine");
+    }
+
+    if (ctx.approvalPolicy === "ask-every-edit") {
+      const planned: string[] = [];
+      if (args.rootDocument) planned.push(`rootDocument=${args.rootDocument}`);
+      if (args.compilerEngine) planned.push(`compilerEngine=${args.compilerEngine}`);
+      const decision = await ctx.requestApproval({
+        kind: "edit-approval",
+        toolCallId: ctx.toolCallId,
+        toolName: "set_project_config",
+        title: "Xác nhận đổi cấu hình dự án",
+        description: `Cập nhật cấu hình dự án: ${planned.join(", ")}.`,
+        targetPath: args.rootDocument ?? ".easy-latex/project.json"
+      });
+      if (!decision.approved) {
+        const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
+        return {
+          output: `User rejected updating project config.${reason}`,
+          summary: "Từ chối đổi cấu hình dự án",
+          rejected: true
+        };
+      }
     }
 
     await ctx.checkpoint.captureConfigBefore();
@@ -1158,9 +1461,32 @@ export class LatexToolRegistry {
       }
     }
 
+    const diff = computeUnifiedDiff(normalized, current.content, updated, { kind: "modified" });
+
+    if (ctx.approvalPolicy === "ask-every-edit") {
+      const decision = await ctx.requestApproval({
+        kind: "edit-approval",
+        toolCallId: ctx.toolCallId,
+        toolName: "delete_section_or_block",
+        title: `Xác nhận xóa đoạn trong ${normalized}`,
+        description: `Xóa ${diff.removedLines} dòng khỏi "${normalized}".`,
+        targetPath: normalized,
+        diff
+      });
+      if (!decision.approved) {
+        const reason = decision.reason?.trim() ? ` Reason: ${decision.reason.trim()}` : "";
+        return {
+          output: `User rejected deleting block from "${normalized}".${reason}`,
+          summary: `Từ chối xóa đoạn trong ${normalized}`,
+          rejected: true,
+          targetPath: normalized,
+          diff
+        };
+      }
+    }
+
     await ctx.checkpoint.captureBefore(normalized);
     const writeResult = await this.adapter.writeTextFile(normalized, updated);
-    const diff = computeUnifiedDiff(normalized, current.content, updated, { kind: "modified" });
 
     ctx.emitMutation({
       path: normalized,
@@ -1289,6 +1615,192 @@ export class LatexToolRegistry {
       summary: `Đã xóa ${normalized}${diff ? formatDeltaStats(0, diff.removedLines) : isDirectory ? ` (${affectedFileCount} tệp)` : ""}`,
       targetPath: normalized,
       ...(diff ? { removedLines: diff.removedLines, diff } : {})
+    };
+  }
+
+  private async runCompileProject(
+    args: z.infer<typeof compileProjectSchema>,
+    ctx: ToolExecutionContext
+  ): Promise<ToolExecutionResult> {
+    if (!this.adapter.canCompile()) {
+      throw new Error("LaTeX compiler is not available in this workspace");
+    }
+
+    const tracker = ctx.compileTracker ?? { attempts: 0, failedAttempts: 0, maxRetries: 3 };
+    const maxBuilds = tracker.maxRetries + 1;
+
+    if (tracker.failedAttempts >= maxBuilds) {
+      return {
+        output: `Compile retry limit reached (${tracker.maxRetries} auto-fix retries already attempted in this turn). Do NOT call compile_project again. Summarize the current compile errors and tell the user what to do next.`,
+        summary: `Đã đạt giới hạn biên dịch tự sửa (${tracker.maxRetries}/${tracker.maxRetries})`,
+        isError: true
+      };
+    }
+
+    const projectInfo = await this.adapter.getProjectInfo();
+    const targetRoot = args.rootDocument
+      ? this.adapter.normalizeRelativePath(args.rootDocument)
+      : projectInfo.rootDocument;
+    if (!targetRoot) {
+      throw new Error("No root .tex document is configured. Create or select a main .tex file with set_project_config first.");
+    }
+
+    const onAbort = () => {
+      void this.adapter.cancelCompile().catch(() => undefined);
+    };
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+
+    let result: CompileResult;
+    try {
+      tracker.attempts += 1;
+      result = await this.adapter.compileProject({
+        ...(args.engine ? { engine: args.engine } : {}),
+        rootDocument: targetRoot
+      });
+    } finally {
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
+
+    if (result.cancelled || ctx.signal.aborted) {
+      const cancelledInfo: AiCompileToolInfo = {
+        success: false,
+        cancelled: true,
+        engine: result.engine,
+        rootDocument: result.rootDocument,
+        duration: result.duration,
+        errorCount: result.errors.length,
+        warningCount: result.warnings.length,
+        attempt: tracker.attempts,
+        maxRetries: tracker.maxRetries
+      };
+      ctx.emitCompileResult?.(result, cancelledInfo);
+      throw new Error("Run cancelled");
+    }
+
+    const diagnostics: Diagnostic[] = [...result.errors, ...result.warnings];
+    const compileInfo: AiCompileToolInfo = {
+      success: result.success,
+      cancelled: false,
+      engine: result.engine,
+      rootDocument: result.rootDocument,
+      duration: result.duration,
+      errorCount: result.errors.length,
+      warningCount: result.warnings.length,
+      attempt: tracker.attempts,
+      maxRetries: tracker.maxRetries,
+      ...(result.pdfUrl ? { pdfUrl: result.pdfUrl } : {}),
+      ...(diagnostics.length > 0 ? { diagnostics: diagnostics.slice(0, 20) } : {})
+    };
+    ctx.emitCompileResult?.(result, compileInfo);
+
+    const seconds = (result.duration / 1000).toFixed(1);
+    const filteredLog = filterCompileLog(result.log);
+
+    if (result.success) {
+      const warnSuffix = result.warnings.length > 0 ? `, ${result.warnings.length} cảnh báo` : "";
+      const warningList = result.warnings.slice(0, 8).map(w => {
+        const loc = w.file ? `${w.file}${w.line ? `:${w.line}` : ""}` : "build";
+        return `- [warning] ${loc}: ${w.message}`;
+      }).join("\n");
+      return {
+        output: [
+          `Compilation SUCCEEDED with ${result.engine} on ${result.rootDocument} in ${seconds}s.`,
+          result.pdfUrl ? "PDF preview has been updated and is ready to view." : "",
+          result.warnings.length > 0 ? `Warnings (${result.warnings.length}):\n${warningList}` : "No warnings."
+        ].filter(Boolean).join("\n"),
+        summary: `Biên dịch ${result.engine} · Thành công (${seconds}s${warnSuffix})`,
+        targetPath: result.rootDocument,
+        compile: compileInfo
+      };
+    }
+
+    tracker.failedAttempts += 1;
+    const retriesRemaining = Math.max(0, maxBuilds - tracker.failedAttempts);
+    const errorLines = result.errors.slice(0, 20).map(err => {
+      const loc = err.file ? `${err.file}${err.line ? `:${err.line}` : ""}` : "build";
+      return `- [error] ${loc}: ${err.message}`;
+    }).join("\n");
+    const warningLines = result.warnings.slice(0, 10).map(warn => {
+      const loc = warn.file ? `${warn.file}${warn.line ? `:${warn.line}` : ""}` : "build";
+      return `- [warning] ${loc}: ${warn.message}`;
+    }).join("\n");
+
+    const retryGuidance = retriesRemaining > 0
+      ? `Auto-fix retry budget: ${retriesRemaining} of ${tracker.maxRetries} retries remaining. Inspect the errors, fix the LaTeX files with edit_file_patch, and call compile_project again.`
+      : `Auto-fix retry limit (${tracker.maxRetries}/${tracker.maxRetries}) reached for this turn. Do NOT call compile_project again; report the current compile status, remaining errors, and recommended next steps to the user.`;
+
+    const firstError = result.errors[0];
+    return {
+      output: [
+        `Compilation FAILED with ${result.engine} on ${result.rootDocument} (${result.errors.length} errors, ${result.warnings.length} warnings, attempt ${tracker.attempts}).`,
+        retryGuidance,
+        errorLines ? `Errors:\n${errorLines}` : "No structured error lines parsed.",
+        warningLines ? `Warnings:\n${warningLines}` : "",
+        filteredLog ? `Filtered log excerpt:\n<compile_log>\n${filteredLog}\n</compile_log>` : ""
+      ].filter(Boolean).join("\n\n"),
+      summary: `Biên dịch ${result.engine} · ${result.errors.length > 0 ? `${result.errors.length} lỗi` : "Thất bại"} (lần ${tracker.attempts}/${maxBuilds})`,
+      isError: true,
+      targetPath: firstError?.file ?? result.rootDocument,
+      ...(firstError?.line ? { targetLine: firstError.line } : {}),
+      compile: compileInfo
+    };
+  }
+
+  private async runProposeOutline(
+    args: z.infer<typeof proposeOutlineSchema>,
+    ctx: ToolExecutionContext
+  ): Promise<ToolExecutionResult> {
+    if (!ctx.requestOutlineApproval) {
+      throw new Error("Outline approval workflow is not available in this mode");
+    }
+
+    const sections: AiOutlineSection[] = args.sections.map((section, index) => ({
+      id: section.id?.trim() || `sec-${index + 1}`,
+      level: section.level,
+      title: section.title.trim(),
+      ...(section.notes?.trim() ? { notes: section.notes.trim() } : {})
+    }));
+
+    const decision = await ctx.requestOutlineApproval({
+      title: args.title.trim(),
+      ...(args.summary?.trim() ? { summary: args.summary.trim() } : {}),
+      ...(args.compilerEngine ? { compilerEngine: args.compilerEngine } : {}),
+      ...(args.targetFiles && args.targetFiles.length > 0 ? { targetFiles: args.targetFiles } : {}),
+      sections
+    });
+
+    if (!decision.approved) {
+      return {
+        output: "User cancelled the proposed outline. Do NOT create or modify any files.",
+        summary: `Đã hủy dàn ý: ${decision.proposal.title}`,
+        rejected: true,
+        outlineRejected: true
+      };
+    }
+
+    const approved = decision.proposal;
+    const formattedSections = approved.sections
+      .map((sec, idx) => `${idx + 1}. [${sec.level}] ${sec.title}${sec.notes ? ` — ${sec.notes}` : ""}`)
+      .join("\n");
+    const filesNote = approved.targetFiles && approved.targetFiles.length > 0
+      ? `Planned files: ${approved.targetFiles.join(", ")}`
+      : "";
+    const engineNote = approved.compilerEngine ? `Preferred compilerEngine: ${approved.compilerEngine}` : "";
+    const userNote = approved.userNote?.trim() ? `Additional user instructions: ${approved.userNote.trim()}` : "";
+
+    return {
+      output: [
+        "User reviewed and APPROVED the following outline. Workspace write and compile tools are now unlocked.",
+        "Create/update the LaTeX files following this exact approved outline and compile to verify:",
+        `Title: ${approved.title}`,
+        approved.summary ? `Summary: ${approved.summary}` : "",
+        engineNote,
+        filesNote,
+        `Sections:\n${formattedSections}`,
+        userNote
+      ].filter(Boolean).join("\n"),
+      summary: `Đã duyệt dàn ý: ${approved.title} (${approved.sections.length} mục)`,
+      outlineApproved: true
     };
   }
 }

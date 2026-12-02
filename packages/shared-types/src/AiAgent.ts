@@ -1,3 +1,4 @@
+import type { CompileResult } from "./CompileResult";
 import type { Diagnostic } from "./Diagnostic";
 import type { LatexEngine } from "./Project";
 
@@ -80,7 +81,98 @@ export interface AiServiceStatus {
   message?: string | undefined;
 }
 
-export type AiAgentMode = "agent" | "ask";
+export type AiAgentMode = "agent" | "outline" | "ask";
+
+export type AiApprovalPolicy = "auto-safe" | "ask-every-edit";
+
+export type AiProviderSource = "gateway" | "ollama" | "byok-gemini" | "byok-openai";
+
+export interface AiSettings {
+  approvalPolicy: AiApprovalPolicy;
+  autoCompile: boolean;
+  maxCompileRetries: number;
+  providerSource: AiProviderSource;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  byokBaseUrl: string;
+  byokModel: string;
+  hasByokApiKey: boolean;
+  secureStorageAvailable: boolean;
+}
+
+export interface AiSettingsUpdateInput {
+  approvalPolicy?: AiApprovalPolicy | undefined;
+  autoCompile?: boolean | undefined;
+  maxCompileRetries?: number | undefined;
+  providerSource?: AiProviderSource | undefined;
+  ollamaBaseUrl?: string | undefined;
+  ollamaModel?: string | undefined;
+  byokBaseUrl?: string | undefined;
+  byokModel?: string | undefined;
+  byokApiKey?: string | null | undefined;
+}
+
+export type AiOutlineSectionLevel = "chapter" | "section" | "subsection";
+
+export interface AiOutlineSection {
+  id: string;
+  level: AiOutlineSectionLevel;
+  title: string;
+  notes?: string | undefined;
+}
+
+export interface AiOutlineProposal {
+  id: string;
+  runId: string;
+  sessionId: string;
+  messageId: string;
+  title: string;
+  summary?: string | undefined;
+  compilerEngine?: LatexEngine | undefined;
+  targetFiles?: string[] | undefined;
+  sections: AiOutlineSection[];
+  status: "pending" | "approved" | "rejected";
+  userNote?: string | undefined;
+}
+
+export interface AiOutlineDecisionInput {
+  outlineId: string;
+  approved: boolean;
+  title?: string | undefined;
+  summary?: string | undefined;
+  compilerEngine?: LatexEngine | undefined;
+  targetFiles?: string[] | undefined;
+  sections?: AiOutlineSection[] | undefined;
+  userNote?: string | undefined;
+}
+
+export interface AiSelectionContext {
+  path: string;
+  startLine: number;
+  endLine: number;
+  text: string;
+  sourceMode?: "code" | "visual" | undefined;
+  label?: string | undefined;
+}
+
+export interface AiAttachedFileContext {
+  path: string;
+  content?: string | undefined;
+}
+
+export interface AiCompileToolInfo {
+  success: boolean;
+  cancelled: boolean;
+  engine: LatexEngine;
+  rootDocument: string;
+  duration: number;
+  errorCount: number;
+  warningCount: number;
+  attempt: number;
+  maxRetries: number;
+  pdfUrl?: string | undefined;
+  diagnostics?: Diagnostic[] | undefined;
+}
 
 export type AiDiffLineType = "context" | "add" | "remove";
 
@@ -131,9 +223,10 @@ export interface AiToolCallRecord {
   diff?: AiFileDiff | undefined;
   warnings?: string[] | undefined;
   errorMessage?: string | undefined;
+  compile?: AiCompileToolInfo | undefined;
 }
 
-export type AiApprovalKind = "delete-path" | "large-overwrite";
+export type AiApprovalKind = "delete-path" | "large-overwrite" | "edit-approval";
 
 export interface AiApprovalReference {
   file: string;
@@ -218,7 +311,11 @@ export interface AiChatMessage {
   requiresSignIn?: boolean | undefined;
   toolCalls?: AiToolCallRecord[] | undefined;
   approvals?: AiApprovalRequest[] | undefined;
+  outline?: AiOutlineProposal | undefined;
   checkpoint?: AiTurnCheckpoint | undefined;
+  compileSummary?: AiCompileToolInfo | undefined;
+  attachedFiles?: string[] | undefined;
+  selectionLabel?: string | undefined;
 }
 
 export interface AiSessionSummary {
@@ -246,6 +343,8 @@ export interface AiContextSnapshot {
   cursorLine?: number | undefined;
   diagnostics?: Diagnostic[] | undefined;
   projectFiles?: string[] | undefined;
+  selection?: AiSelectionContext | undefined;
+  attachedFiles?: AiAttachedFileContext[] | undefined;
 }
 
 export interface AiSendMessageInput {
@@ -301,6 +400,28 @@ export type AiRunEvent =
       approval: AiApprovalRequest;
     }
   | {
+      type: "outline-proposed";
+      runId: string;
+      sessionId: string;
+      messageId: string;
+      outline: AiOutlineProposal;
+    }
+  | {
+      type: "outline-resolved";
+      runId: string;
+      sessionId: string;
+      messageId: string;
+      outline: AiOutlineProposal;
+    }
+  | {
+      type: "compile-completed";
+      runId: string;
+      sessionId: string;
+      messageId: string;
+      result: CompileResult;
+      summary: AiCompileToolInfo;
+    }
+  | {
       type: "file-mutated";
       runId: string;
       sessionId: string;
@@ -347,6 +468,8 @@ export type AiRunEvent =
 
 export interface AiDesktopApi {
   status(): Promise<AiServiceStatus>;
+  getSettings(): Promise<AiSettings>;
+  updateSettings(input: AiSettingsUpdateInput): Promise<AiSettings>;
   listSessions(scope: string): Promise<AiSessionSummary[]>;
   getSession(scope: string, sessionId: string): Promise<AiSession | null>;
   createSession(scope: string): Promise<AiSession>;
@@ -354,6 +477,7 @@ export interface AiDesktopApi {
   sendMessage(input: AiSendMessageInput): Promise<{ runId: string }>;
   cancelRun(runId?: string): Promise<boolean>;
   resolveApproval(input: AiApprovalDecisionInput): Promise<boolean>;
+  resolveOutline(input: AiOutlineDecisionInput): Promise<boolean>;
   revertCheckpoint(scope: string, turnId: string, sessionId?: string, messageId?: string): Promise<AiRollbackResult>;
   onEvent(callback: (event: AiRunEvent) => void): () => void;
 }

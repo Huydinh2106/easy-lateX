@@ -1,30 +1,43 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AiAgentMode,
   AiApprovalDecisionInput,
   AiApprovalRequest,
+  AiAttachedFileContext,
   AiChatMessage,
+  AiCompileToolInfo,
   AiContentBlock,
   AiContextSnapshot,
   AiLlmMessage,
+  AiOutlineDecisionInput,
+  AiOutlineProposal,
+  AiOutlineSection,
   AiRollbackResult,
   AiRunEvent,
   AiSendMessageInput,
   AiServiceStatus,
   AiSession,
   AiSessionSummary,
+  AiSettings,
+  AiSettingsUpdateInput,
   AiToolCall,
   AiToolCallRecord,
   AiTurnCheckpoint
 } from "@easy-latex/shared-types";
+import type { AiConfigService } from "./AiConfigService";
 import type { CheckpointManager, TurnCheckpointSession } from "./CheckpointManager";
 import { buildAgentSystemPrompt } from "./ContextBuilder";
-import { GatewayTurnError, type GatewayLlmProvider } from "./GatewayLlmProvider";
+import { GatewayTurnError, type GatewayLlmProvider, type LlmTurnProvider } from "./GatewayLlmProvider";
 import type { SessionStore } from "./SessionStore";
 import {
   buildApprovalRequest,
+  buildOutlineProposal,
   type ApprovalDecision,
   type ApprovalPromptPayload,
-  type LatexToolRegistry
+  type CompileTracker,
+  type LatexToolRegistry,
+  type OutlineDecision,
+  type OutlinePromptPayload
 } from "./tools/LatexToolRegistry";
 import type { WorkspaceAdapter } from "./tools/WorkspaceAdapter";
 
@@ -32,7 +45,22 @@ type RunListener = (event: AiRunEvent) => void;
 
 const MAX_HISTORY_MESSAGES = 24;
 const MAX_TOOL_STEPS = 15;
+const DEFAULT_MAX_COMPILE_RETRIES = 3;
+const MAX_ATTACHED_FILES = 5;
 const DEFAULT_SESSION_TITLE = "Cuộc trò chuyện mới";
+
+const FALLBACK_SETTINGS: AiSettings = {
+  approvalPolicy: "auto-safe",
+  autoCompile: true,
+  maxCompileRetries: DEFAULT_MAX_COMPILE_RETRIES,
+  providerSource: "gateway",
+  ollamaBaseUrl: "http://127.0.0.1:11434/v1",
+  ollamaModel: "qwen2.5-coder:7b",
+  byokBaseUrl: "https://api.openai.com/v1",
+  byokModel: "gemini-2.5-flash",
+  hasByokApiKey: false,
+  secureStorageAvailable: false
+};
 
 function summarizeTitle(prompt: string): string {
   const singleLine = prompt.replace(/\s+/g, " ").trim();
@@ -65,13 +93,87 @@ function historyToLlmMessages(messages: AiChatMessage[]): AiLlmMessage[] {
   });
 }
 
+function extractMentionedFilePaths(prompt: string, knownFiles: ReadonlySet<string>): string[] {
+  const found: string[] = [];
+  const pattern = /(?:^|\s)@([^\s,;:!?()[\]{}"'`]+)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(prompt)) !== null) {
+    const candidate = match[1]!.replace(/[.,;:]+$/, "");
+    if (knownFiles.has(candidate) && !found.includes(candidate)) {
+      found.push(candidate);
+    }
+  }
+  return found;
+}
+
+function synthesizeOutlineFromText(
+  text: string,
+  context: AiContextSnapshot | undefined
+): OutlinePromptPayload | null {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let title = "";
+  const sections: AiOutlineSection[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const h1 = /^#\s+(.+)$/.exec(line);
+    if (h1 && !title) {
+      title = h1[1]!.replace(/[*_`]/g, "").trim();
+      continue;
+    }
+    const h2 = /^##\s+(.+)$/.exec(line);
+    if (h2) {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        level: "section",
+        title: h2[1]!.replace(/[*_`]/g, "").trim()
+      });
+      continue;
+    }
+    const h3 = /^###\s+(.+)$/.exec(line);
+    if (h3) {
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        level: "subsection",
+        title: h3[1]!.replace(/[*_`]/g, "").trim()
+      });
+      continue;
+    }
+    const numbered = /^\d+(?:\.\d+)*[.)]\s+(.+)$/.exec(line);
+    if (numbered) {
+      const isSub = /^\d+\.\d+/.test(line);
+      const body = numbered[1]!.replace(/[*_`]/g, "").trim();
+      const [head, ...rest] = body.split(/\s+[-–—:]\s+/);
+      sections.push({
+        id: `sec-${sections.length + 1}`,
+        level: isSub ? "subsection" : "section",
+        title: (head ?? body).trim(),
+        ...(rest.length > 0 ? { notes: rest.join(" — ").trim() } : {})
+      });
+    }
+  }
+
+  if (sections.length < 2) return null;
+  return {
+    title: title || context?.projectName || "Dàn ý tài liệu LaTeX",
+    ...(context?.compilerEngine ? { compilerEngine: context.compilerEngine } : {}),
+    ...(context?.rootDocument ? { targetFiles: [context.rootDocument] } : {}),
+    sections: sections.slice(0, 40)
+  };
+}
+
 export interface AgentOrchestratorDeps {
   gateway: GatewayLlmProvider;
+  directProvider?: LlmTurnProvider | undefined;
+  config?: AiConfigService | undefined;
   sessions: SessionStore;
   adapter?: WorkspaceAdapter | undefined;
   tools?: LatexToolRegistry | undefined;
   checkpoints?: CheckpointManager | undefined;
   maxToolSteps?: number | undefined;
+  maxCompileRetries?: number | undefined;
 }
 
 interface PendingApprovalEntry {
@@ -79,25 +181,38 @@ interface PendingApprovalEntry {
   resolve: (decision: ApprovalDecision) => void;
 }
 
+interface PendingOutlineEntry {
+  runId: string;
+  proposal: AiOutlineProposal;
+  resolve: (decision: OutlineDecision) => void;
+}
+
 export class AgentOrchestrator {
   private readonly gateway: GatewayLlmProvider;
+  private readonly directProvider?: LlmTurnProvider | undefined;
+  private readonly config?: AiConfigService | undefined;
   private readonly sessions: SessionStore;
   private readonly adapter?: WorkspaceAdapter | undefined;
   private readonly tools?: LatexToolRegistry | undefined;
   private readonly checkpoints?: CheckpointManager | undefined;
   private readonly maxToolSteps: number;
+  private readonly maxCompileRetriesOverride?: number | undefined;
 
   private readonly listeners = new Set<RunListener>();
   private activeRun: { runId: string; controller: AbortController } | null = null;
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private readonly pendingOutlines = new Map<string, PendingOutlineEntry>();
 
   constructor(deps: AgentOrchestratorDeps) {
     this.gateway = deps.gateway;
+    this.directProvider = deps.directProvider;
+    this.config = deps.config;
     this.sessions = deps.sessions;
     this.adapter = deps.adapter;
     this.tools = deps.tools;
     this.checkpoints = deps.checkpoints;
     this.maxToolSteps = deps.maxToolSteps ?? MAX_TOOL_STEPS;
+    this.maxCompileRetriesOverride = deps.maxCompileRetries;
   }
 
   configure(apiUrl: string): void {
@@ -109,7 +224,23 @@ export class AgentOrchestrator {
     return () => this.listeners.delete(listener);
   }
 
-  status(): Promise<AiServiceStatus> {
+  async getSettings(): Promise<AiSettings> {
+    if (!this.config) return { ...FALLBACK_SETTINGS };
+    return this.config.getSettings();
+  }
+
+  async updateSettings(input: AiSettingsUpdateInput): Promise<AiSettings> {
+    if (!this.config) {
+      throw new Error("AI settings storage is not configured");
+    }
+    return this.config.updateSettings(input);
+  }
+
+  async status(): Promise<AiServiceStatus> {
+    const settings = await this.getSettings();
+    if (settings.providerSource !== "gateway" && this.directProvider) {
+      return this.directProvider.status();
+    }
     return this.gateway.status();
   }
 
@@ -136,6 +267,46 @@ export class AgentOrchestrator {
     pending.resolve({
       approved: input.approved,
       ...(input.reason !== undefined ? { reason: input.reason } : {})
+    });
+    return true;
+  }
+
+  resolveOutline(input: AiOutlineDecisionInput): boolean {
+    const pending = this.pendingOutlines.get(input.outlineId);
+    if (!pending) return false;
+    this.pendingOutlines.delete(input.outlineId);
+
+    const updatedSections = input.sections && input.sections.length > 0
+      ? input.sections
+          .map((section, idx) => ({
+            id: section.id?.trim() || `sec-${idx + 1}`,
+            level: section.level,
+            title: section.title.trim(),
+            ...(section.notes?.trim() ? { notes: section.notes.trim() } : {})
+          }))
+          .filter(section => section.title.length > 0)
+      : pending.proposal.sections;
+
+    const updatedProposal: AiOutlineProposal = {
+      ...pending.proposal,
+      title: input.title?.trim() || pending.proposal.title,
+      ...(input.summary !== undefined
+        ? (input.summary.trim() ? { summary: input.summary.trim() } : {})
+        : (pending.proposal.summary ? { summary: pending.proposal.summary } : {})),
+      ...(input.compilerEngine !== undefined
+        ? { compilerEngine: input.compilerEngine }
+        : (pending.proposal.compilerEngine ? { compilerEngine: pending.proposal.compilerEngine } : {})),
+      ...(input.targetFiles !== undefined
+        ? { targetFiles: input.targetFiles.map(f => f.trim()).filter(Boolean) }
+        : (pending.proposal.targetFiles ? { targetFiles: pending.proposal.targetFiles } : {})),
+      sections: updatedSections.length > 0 ? updatedSections : pending.proposal.sections,
+      ...(input.userNote?.trim() ? { userNote: input.userNote.trim() } : {}),
+      status: input.approved ? "approved" : "rejected"
+    };
+
+    pending.resolve({
+      approved: input.approved,
+      proposal: updatedProposal
     });
     return true;
   }
@@ -200,12 +371,78 @@ export class AgentOrchestrator {
         entry.resolve({ approved: false, reason: "Run cancelled" });
       }
     }
+    for (const [outlineId, entry] of this.pendingOutlines.entries()) {
+      if (entry.runId === targetRunId) {
+        this.pendingOutlines.delete(outlineId);
+        entry.resolve({
+          approved: false,
+          proposal: { ...entry.proposal, status: "rejected" }
+        });
+      }
+    }
     return true;
   }
 
   dispose(): void {
     this.cancel();
     this.activeRun = null;
+  }
+
+  private async enrichContext(
+    scope: string,
+    prompt: string,
+    context: AiContextSnapshot | undefined
+  ): Promise<{ context: AiContextSnapshot | undefined; attachedPaths: string[] }> {
+    if (!context) return { context: undefined, attachedPaths: [] };
+
+    const canReadFromDisk = Boolean(this.adapter?.matchesScope(scope));
+    const knownFiles = new Set(context.projectFiles ?? []);
+    if (knownFiles.size === 0 && canReadFromDisk && this.adapter) {
+      const entries = await this.adapter.listFiles().catch(() => []);
+      for (const entry of entries) {
+        if (entry.kind === "file") knownFiles.add(entry.path);
+      }
+    }
+
+    const explicitPaths = (context.attachedFiles ?? []).map(item => item.path);
+    const mentionedPaths = extractMentionedFilePaths(prompt, knownFiles);
+    const orderedPaths: string[] = [];
+    for (const candidate of [...explicitPaths, ...mentionedPaths]) {
+      const trimmed = candidate.trim();
+      if (!trimmed || orderedPaths.includes(trimmed)) continue;
+      orderedPaths.push(trimmed);
+      if (orderedPaths.length >= MAX_ATTACHED_FILES) break;
+    }
+
+    if (orderedPaths.length === 0) {
+      return { context, attachedPaths: [] };
+    }
+
+    const existingByPath = new Map((context.attachedFiles ?? []).map(item => [item.path, item.content]));
+    const resolvedAttachments: AiAttachedFileContext[] = [];
+
+    for (const filePath of orderedPaths) {
+      const provided = existingByPath.get(filePath);
+      if (typeof provided === "string") {
+        resolvedAttachments.push({ path: filePath, content: provided });
+        continue;
+      }
+      if (canReadFromDisk && this.adapter && this.adapter.isEditableTextPath(filePath)) {
+        try {
+          const read = await this.adapter.readTextFile(filePath);
+          resolvedAttachments.push({ path: filePath, content: read.content });
+          continue;
+        } catch {
+          // Skip unreadable files cleanly.
+        }
+      }
+      resolvedAttachments.push({ path: filePath });
+    }
+
+    return {
+      context: { ...context, attachedFiles: resolvedAttachments },
+      attachedPaths: orderedPaths
+    };
   }
 
   async sendMessage(input: AiSendMessageInput): Promise<{ runId: string }> {
@@ -227,6 +464,12 @@ export class AgentOrchestrator {
       };
     }
 
+    const { context: enrichedContext, attachedPaths } = await this.enrichContext(input.scope, prompt, input.context);
+    const selectionLabel = enrichedContext?.selection
+      ? (enrichedContext.selection.label
+        ?? `${enrichedContext.selection.path}:${enrichedContext.selection.startLine}${enrichedContext.selection.endLine > enrichedContext.selection.startLine ? `-${enrichedContext.selection.endLine}` : ""}`)
+      : undefined;
+
     const runId = randomUUID();
     const now = new Date().toISOString();
     const userMessage: AiChatMessage = {
@@ -234,7 +477,9 @@ export class AgentOrchestrator {
       role: "user",
       content: prompt,
       createdAt: now,
-      status: "completed"
+      status: "completed",
+      ...(attachedPaths.length > 0 ? { attachedFiles: attachedPaths } : {}),
+      ...(selectionLabel ? { selectionLabel } : {})
     };
     const assistantMessage: AiChatMessage = {
       id: randomUUID(),
@@ -269,8 +514,9 @@ export class AgentOrchestrator {
       assistantMessage
     });
 
+    const mode: AiAgentMode = input.mode ?? "agent";
     const toolsEnabled =
-      (input.mode ?? "agent") !== "ask" &&
+      mode !== "ask" &&
       Boolean(this.tools && this.checkpoints && this.adapter?.matchesScope(input.scope));
 
     void this.executeRun(
@@ -279,7 +525,8 @@ export class AgentOrchestrator {
       workingSession,
       assistantMessage,
       llmHistory,
-      input.context,
+      enrichedContext,
+      mode,
       toolsEnabled,
       controller
     );
@@ -293,6 +540,7 @@ export class AgentOrchestrator {
     assistantMessage: AiChatMessage,
     initialMessages: AiLlmMessage[],
     context: AiContextSnapshot | undefined,
+    mode: AiAgentMode,
     toolsEnabled: boolean,
     controller: AbortController
   ): Promise<void> {
@@ -301,8 +549,12 @@ export class AgentOrchestrator {
     let remainingDaily: number | undefined;
     const toolCalls: AiToolCallRecord[] = [];
     const approvals: AiApprovalRequest[] = [];
+    let latestOutline: AiOutlineProposal | undefined;
+    let latestCompileSummary: AiCompileToolInfo | undefined;
     let checkpointSession: TurnCheckpointSession | null = null;
     let latestCheckpoint: AiTurnCheckpoint | undefined;
+    let outlineApproved = mode !== "outline";
+    let cancelledByOutlineRejection = false;
 
     const upsertToolCall = (record: AiToolCallRecord): void => {
       const idx = toolCalls.findIndex(item => item.id === record.id);
@@ -368,9 +620,71 @@ export class AgentOrchestrator {
       });
     };
 
+    const waitForOutlineApproval = (
+      payload: OutlinePromptPayload,
+      toolRecord?: AiToolCallRecord
+    ): Promise<OutlineDecision> => {
+      const proposal = buildOutlineProposal(
+        { runId, sessionId: session.id, messageId: assistantMessage.id },
+        payload
+      );
+      if (controller.signal.aborted) {
+        return Promise.resolve({ approved: false, proposal: { ...proposal, status: "rejected" } });
+      }
+
+      latestOutline = proposal;
+      if (toolRecord) {
+        upsertToolCall({ ...toolRecord, status: "awaiting-approval" });
+      }
+      this.emit({
+        type: "outline-proposed",
+        runId,
+        sessionId: session.id,
+        messageId: assistantMessage.id,
+        outline: proposal
+      });
+
+      return new Promise<OutlineDecision>(resolve => {
+        const finish = (decision: OutlineDecision) => {
+          controller.signal.removeEventListener("abort", onAbort);
+          this.pendingOutlines.delete(proposal.id);
+          latestOutline = decision.proposal;
+          this.emit({
+            type: "outline-resolved",
+            runId,
+            sessionId: session.id,
+            messageId: assistantMessage.id,
+            outline: decision.proposal
+          });
+          if (toolRecord && decision.approved && !controller.signal.aborted) {
+            upsertToolCall({ ...toolRecord, status: "running" });
+          }
+          resolve(decision);
+        };
+
+        const onAbort = () => {
+          finish({ approved: false, proposal: { ...proposal, status: "rejected" } });
+        };
+
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+        this.pendingOutlines.set(proposal.id, { runId, proposal, resolve: finish });
+      });
+    };
+
     try {
-      const systemPrompt = buildAgentSystemPrompt(context, { toolsEnabled });
-      const toolDefinitions = toolsEnabled ? this.tools!.getDefinitions() : undefined;
+      const settings = await this.getSettings();
+      const activeProvider: LlmTurnProvider =
+        settings.providerSource !== "gateway" && this.directProvider
+          ? this.directProvider
+          : this.gateway;
+      const compileEnabled = Boolean(toolsEnabled && this.adapter?.canCompile());
+      const maxCompileRetries = this.maxCompileRetriesOverride ?? settings.maxCompileRetries;
+      const compileTracker: CompileTracker = {
+        attempts: 0,
+        failedAttempts: 0,
+        maxRetries: maxCompileRetries
+      };
+
       if (toolsEnabled && this.checkpoints) {
         checkpointSession = await this.checkpoints.beginTurn(runId);
       }
@@ -378,12 +692,29 @@ export class AgentOrchestrator {
       const conversation: AiLlmMessage[] = [...initialMessages];
 
       for (let step = 0; step < this.maxToolSteps; step += 1) {
+        const inOutlinePlanning = toolsEnabled && mode === "outline" && !outlineApproved;
+        const systemPrompt = buildAgentSystemPrompt(context, {
+          toolsEnabled,
+          mode,
+          outlineApproved,
+          compileEnabled,
+          autoCompile: settings.autoCompile,
+          maxCompileRetries
+        });
+        const toolDefinitions = toolsEnabled
+          ? this.tools!.getDefinitions({
+              phase: inOutlinePlanning ? "outline-planning" : "full",
+              allowCompile: compileEnabled
+            })
+          : undefined;
+        const allowedToolNames = new Set((toolDefinitions ?? []).map(def => def.name));
+
         let stepText = "";
         const stepToolCalls: AiToolCall[] = [];
         let streamError: GatewayTurnError | null = null;
         let needsStepSeparator = step > 0 && accumulated.length > 0 && !accumulated.endsWith("\n\n");
 
-        for await (const event of this.gateway.streamTurn(
+        for await (const event of activeProvider.streamTurn(
           {
             systemPrompt,
             messages: conversation,
@@ -436,6 +767,40 @@ export class AgentOrchestrator {
           throw new GatewayTurnError("Response stopped.", "cancelled");
         }
 
+        // Fallback: if in Outline mode and the model wrote a structured outline as text instead of calling `propose_outline`,
+        // synthesize an editable outline card and pause in AwaitingOutline!
+        if (inOutlinePlanning && stepToolCalls.length === 0) {
+          const fallbackPayload = synthesizeOutlineFromText(stepText, context);
+          if (fallbackPayload) {
+            const decision = await waitForOutlineApproval(fallbackPayload);
+            if (controller.signal.aborted) {
+              throw new GatewayTurnError("Response stopped.", "cancelled");
+            }
+            if (!decision.approved) {
+              cancelledByOutlineRejection = true;
+              break;
+            }
+            outlineApproved = true;
+            conversation.push({ role: "assistant", blocks: [{ type: "text", text: stepText }] });
+            const approved = decision.proposal;
+            const sectionLines = approved.sections
+              .map((sec, idx) => `${idx + 1}. [${sec.level}] ${sec.title}${sec.notes ? ` — ${sec.notes}` : ""}`)
+              .join("\n");
+            const followUp = [
+              "Tôi đã duyệt dàn ý sau. Hãy tiến hành tạo/cập nhật các tệp LaTeX theo đúng dàn ý này và biên dịch để kiểm tra:",
+              `Tiêu đề: ${approved.title}`,
+              approved.summary ? `Tóm tắt: ${approved.summary}` : "",
+              approved.compilerEngine ? `Trình biên dịch: ${approved.compilerEngine}` : "",
+              approved.targetFiles?.length ? `Tệp dự kiến: ${approved.targetFiles.join(", ")}` : "",
+              `Các mục:\n${sectionLines}`,
+              approved.userNote ? `Ghi chú thêm: ${approved.userNote}` : ""
+            ].filter(Boolean).join("\n");
+            conversation.push({ role: "user", blocks: [{ type: "text", text: followUp }] });
+            continue;
+          }
+          break;
+        }
+
         if (stepToolCalls.length === 0 || !toolsEnabled || !this.tools || !checkpointSession) {
           break;
         }
@@ -456,6 +821,8 @@ export class AgentOrchestrator {
         conversation.push({ role: "assistant", blocks: assistantBlocks });
 
         const toolResultBlocks: AiContentBlock[] = [];
+        let stopAfterToolBatch = false;
+
         for (const call of stepToolCalls) {
           if (controller.signal.aborted) {
             throw new GatewayTurnError("Response stopped.", "cancelled");
@@ -472,6 +839,26 @@ export class AgentOrchestrator {
           };
           upsertToolCall(runningRecord);
 
+          // Enforce outline-planning boundary defensively even if a model attempts a write call before approval.
+          if (!allowedToolNames.has(call.name)) {
+            const blockedMessage = inOutlinePlanning
+              ? `Tool "${call.name}" is locked until the user approves the outline. Call propose_outline first.`
+              : `Tool "${call.name}" is not available in this workspace.`;
+            upsertToolCall({
+              ...runningRecord,
+              status: "error",
+              errorMessage: blockedMessage
+            });
+            toolResultBlocks.push({
+              type: "tool-result",
+              callId: call.id,
+              name: call.name,
+              content: JSON.stringify({ error: blockedMessage }),
+              isError: true
+            });
+            continue;
+          }
+
           const result = await this.tools.execute(call.name, call.arguments, {
             runId,
             sessionId: session.id,
@@ -480,7 +867,10 @@ export class AgentOrchestrator {
             contextSnapshot: context,
             checkpoint: checkpointSession,
             signal: controller.signal,
+            approvalPolicy: settings.approvalPolicy,
+            compileTracker,
             requestApproval: payload => waitForApproval(runningRecord, payload),
+            requestOutlineApproval: payload => waitForOutlineApproval(payload, runningRecord),
             emitMutation: (mutation, projectConfig) => {
               this.emit({
                 type: "file-mutated",
@@ -489,11 +879,30 @@ export class AgentOrchestrator {
                 mutation,
                 ...(projectConfig ? { projectConfig } : {})
               });
+            },
+            emitCompileResult: (compileResult, summary) => {
+              latestCompileSummary = summary;
+              this.emit({
+                type: "compile-completed",
+                runId,
+                sessionId: session.id,
+                messageId: assistantMessage.id,
+                result: compileResult,
+                summary
+              });
             }
           });
 
           if (controller.signal.aborted) {
             throw new GatewayTurnError("Response stopped.", "cancelled");
+          }
+
+          if (result.outlineApproved) {
+            outlineApproved = true;
+          }
+          if (result.outlineRejected) {
+            cancelledByOutlineRejection = true;
+            stopAfterToolBatch = true;
           }
 
           const completedRecord: AiToolCallRecord = {
@@ -508,6 +917,7 @@ export class AgentOrchestrator {
             ...(result.removedLines !== undefined ? { removedLines: result.removedLines } : {}),
             ...(result.diff ? { diff: result.diff } : {}),
             ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+            ...(result.compile ? { compile: result.compile } : {}),
             ...(result.isError ? { errorMessage: result.output } : {})
           };
           upsertToolCall(completedRecord);
@@ -534,6 +944,12 @@ export class AgentOrchestrator {
             content: result.output,
             ...(result.isError ? { isError: true } : {})
           });
+
+          if (stopAfterToolBatch) break;
+        }
+
+        if (stopAfterToolBatch) {
+          break;
         }
 
         conversation.push({ role: "tool", blocks: toolResultBlocks });
@@ -555,6 +971,28 @@ export class AgentOrchestrator {
         latestCheckpoint = (await this.checkpoints.finalizeTurn(checkpointSession)) ?? latestCheckpoint;
       }
 
+      if (cancelledByOutlineRejection) {
+        const cancelledMessage: AiChatMessage = {
+          ...assistantMessage,
+          content: accumulated || "Đã hủy tạo bản nháp từ dàn ý.",
+          status: "cancelled",
+          ...(providerLabel ? { providerLabel } : {}),
+          ...(toolCalls.length > 0 ? { toolCalls } : {}),
+          ...(approvals.length > 0 ? { approvals } : {}),
+          ...(latestOutline ? { outline: latestOutline } : {}),
+          ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {}),
+          ...(latestCompileSummary ? { compileSummary: latestCompileSummary } : {})
+        };
+        await this.persistFinalMessage(scope, session, cancelledMessage);
+        this.emit({
+          type: "run-cancelled",
+          runId,
+          sessionId: session.id,
+          message: cancelledMessage
+        });
+        return;
+      }
+
       const finalMessage: AiChatMessage = {
         ...assistantMessage,
         content: accumulated,
@@ -562,7 +1000,9 @@ export class AgentOrchestrator {
         ...(providerLabel ? { providerLabel } : {}),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
         ...(approvals.length > 0 ? { approvals } : {}),
-        ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {})
+        ...(latestOutline ? { outline: latestOutline } : {}),
+        ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {}),
+        ...(latestCompileSummary ? { compileSummary: latestCompileSummary } : {})
       };
       await this.persistFinalMessage(scope, session, finalMessage);
       this.emit({
@@ -587,7 +1027,9 @@ export class AgentOrchestrator {
           ...(providerLabel ? { providerLabel } : {}),
           ...(toolCalls.length > 0 ? { toolCalls } : {}),
           ...(approvals.length > 0 ? { approvals } : {}),
-          ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {})
+          ...(latestOutline ? { outline: latestOutline } : {}),
+          ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {}),
+          ...(latestCompileSummary ? { compileSummary: latestCompileSummary } : {})
         };
         await this.persistFinalMessage(scope, session, cancelledMessage);
         this.emit({
@@ -615,7 +1057,9 @@ export class AgentOrchestrator {
           ...(error.requiresSignIn ? { requiresSignIn: true } : {}),
           ...(toolCalls.length > 0 ? { toolCalls } : {}),
           ...(approvals.length > 0 ? { approvals } : {}),
-          ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {})
+          ...(latestOutline ? { outline: latestOutline } : {}),
+          ...(latestCheckpoint ? { checkpoint: latestCheckpoint } : {}),
+          ...(latestCompileSummary ? { compileSummary: latestCompileSummary } : {})
         };
         await this.persistFinalMessage(scope, session, failedMessage);
         this.emit({
@@ -632,6 +1076,11 @@ export class AgentOrchestrator {
       for (const [approvalId, entry] of this.pendingApprovals.entries()) {
         if (entry.runId === runId) {
           this.pendingApprovals.delete(approvalId);
+        }
+      }
+      for (const [outlineId, entry] of this.pendingOutlines.entries()) {
+        if (entry.runId === runId) {
+          this.pendingOutlines.delete(outlineId);
         }
       }
       if (this.activeRun?.runId === runId) {

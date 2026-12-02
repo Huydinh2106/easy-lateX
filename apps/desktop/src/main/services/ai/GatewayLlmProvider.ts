@@ -115,7 +115,12 @@ async function* parseSseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator
   }
 }
 
-export class GatewayLlmProvider {
+export interface LlmTurnProvider {
+  status(signal?: AbortSignal): Promise<AiServiceStatus>;
+  streamTurn(request: AiGatewayTurnRequest, signal: AbortSignal): AsyncGenerator<AiGatewayEvent>;
+}
+
+export class GatewayLlmProvider implements LlmTurnProvider {
   private apiUrl: string;
   private readonly fetchImpl: typeof fetch;
 

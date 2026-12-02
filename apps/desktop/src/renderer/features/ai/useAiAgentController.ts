@@ -4,9 +4,13 @@ import type {
   AiApprovalRequest,
   AiChatMessage,
   AiContextSnapshot,
+  AiOutlineDecisionInput,
   AiRunEvent,
+  AiSelectionContext,
   AiServiceStatus,
   AiSessionSummary,
+  AiSettings,
+  AiSettingsUpdateInput,
   AiToolCallRecord
 } from "@easy-latex/shared-types";
 
@@ -16,6 +20,19 @@ const DISCONNECTED_STATUS: AiServiceStatus = {
   guestAllowed: false,
   configuredProviders: [],
   message: "AI chat is not connected yet. Sending will be available once the AI service is reachable."
+};
+
+const DEFAULT_AI_SETTINGS: AiSettings = {
+  approvalPolicy: "auto-safe",
+  autoCompile: true,
+  maxCompileRetries: 3,
+  providerSource: "gateway",
+  ollamaBaseUrl: "http://127.0.0.1:11434/v1",
+  ollamaModel: "qwen2.5-coder:7b",
+  byokBaseUrl: "https://api.openai.com/v1",
+  byokModel: "gemini-2.5-flash",
+  hasByokApiKey: false,
+  secureStorageAvailable: false
 };
 
 function readableError(caught: unknown, fallback: string): string {
@@ -37,6 +54,12 @@ function upsertApproval(list: AiApprovalRequest[] | undefined, next: AiApprovalR
   return existing.map((item, index) => (index === idx ? next : item));
 }
 
+export interface SendMessageOptions {
+  modeOverride?: AiAgentMode | undefined;
+  selection?: AiSelectionContext | null | undefined;
+  attachedFiles?: string[] | undefined;
+}
+
 export interface UseAiAgentControllerOptions {
   context?: AiContextSnapshot | undefined;
   accountId?: string | null | undefined;
@@ -49,6 +72,7 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
 
   const [status, setStatus] = useState<AiServiceStatus>(DISCONNECTED_STATUS);
   const [statusLoading, setStatusLoading] = useState(Boolean(aiApi));
+  const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [sessions, setSessions] = useState<AiSessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
@@ -90,6 +114,16 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     }
   }, [aiApi]);
 
+  const refreshSettings = useCallback(async (): Promise<void> => {
+    if (!aiApi || typeof aiApi.getSettings !== "function") return;
+    try {
+      const loaded = await aiApi.getSettings();
+      setSettings(loaded);
+    } catch {
+      // Keep default settings if unavailable.
+    }
+  }, [aiApi]);
+
   const refreshSessions = useCallback(async (targetScope: string, resetActive: boolean): Promise<void> => {
     if (!aiApi || !targetScope) {
       setSessions([]);
@@ -115,6 +149,10 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus, accountId]);
+
+  useEffect(() => {
+    void refreshSettings();
+  }, [refreshSettings]);
 
   useEffect(() => {
     setError(null);
@@ -189,6 +227,28 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
               item.id === event.messageId
                 ? { ...item, approvals: upsertApproval(item.approvals, event.approval) }
                 : item
+            )
+          );
+        }
+        return;
+      }
+
+      if (event.type === "outline-proposed" || event.type === "outline-resolved") {
+        if (activeSessionRef.current === event.sessionId) {
+          setMessages(previous =>
+            previous.map(item =>
+              item.id === event.messageId ? { ...item, outline: event.outline } : item
+            )
+          );
+        }
+        return;
+      }
+
+      if (event.type === "compile-completed") {
+        if (activeSessionRef.current === event.sessionId) {
+          setMessages(previous =>
+            previous.map(item =>
+              item.id === event.messageId ? { ...item, compileSummary: event.summary } : item
             )
           );
         }
@@ -311,7 +371,7 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     }
   }, [aiApi, refreshSessions]);
 
-  const sendMessage = useCallback(async (rawPrompt: string): Promise<boolean> => {
+  const sendMessage = useCallback(async (rawPrompt: string, options: SendMessageOptions = {}): Promise<boolean> => {
     const prompt = rawPrompt.trim();
     if (!aiApi || !prompt || streamingRunRef.current || !status.available) return false;
     const targetScope = scopeRef.current || "default";
@@ -334,12 +394,29 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
         activeSessionRef.current = created.id;
         setActiveSessionId(created.id);
       }
+
+      const baseContext = contextRef.current;
+      const mergedContext: AiContextSnapshot | undefined = baseContext
+        ? {
+            ...baseContext,
+            ...(options.selection ? { selection: options.selection } : {}),
+            ...(options.attachedFiles && options.attachedFiles.length > 0
+              ? { attachedFiles: options.attachedFiles.map(filePath => ({ path: filePath })) }
+              : {})
+          }
+        : undefined;
+
+      const effectiveMode = options.modeOverride ?? modeRef.current;
+      if (options.modeOverride && options.modeOverride !== modeRef.current) {
+        setMode(options.modeOverride);
+      }
+
       const { runId } = await aiApi.sendMessage({
         scope: targetScope,
         sessionId,
         prompt,
-        mode: modeRef.current,
-        ...(contextRef.current ? { context: contextRef.current } : {})
+        mode: effectiveMode,
+        ...(mergedContext ? { context: mergedContext } : {})
       });
       setStreamingRunId(runId);
       return true;
@@ -372,6 +449,24 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     }
   }, [aiApi]);
 
+  const resolveOutline = useCallback(async (decision: AiOutlineDecisionInput): Promise<void> => {
+    if (!aiApi || typeof aiApi.resolveOutline !== "function") return;
+    setError(null);
+    try {
+      await aiApi.resolveOutline(decision);
+    } catch (caught) {
+      setError(readableError(caught, "Could not submit your outline decision."));
+    }
+  }, [aiApi]);
+
+  const updateSettings = useCallback(async (input: AiSettingsUpdateInput): Promise<boolean> => {
+    if (!aiApi || typeof aiApi.updateSettings !== "function") return false;
+    const saved = await aiApi.updateSettings(input);
+    setSettings(saved);
+    void refreshStatus();
+    return true;
+  }, [aiApi, refreshStatus]);
+
   const revertCheckpoint = useCallback(async (turnId: string, messageId?: string): Promise<void> => {
     if (!aiApi || typeof aiApi.revertCheckpoint !== "function" || !scopeRef.current || streamingRunRef.current) return;
     setError(null);
@@ -389,6 +484,7 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     connected: Boolean(aiApi),
     status,
     statusLoading,
+    settings,
     sessions,
     activeSessionId,
     messages,
@@ -403,6 +499,8 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     selectSession,
     deleteSession,
     resolveApproval,
+    resolveOutline,
+    updateSettings,
     revertCheckpoint,
     refreshStatus,
     clearError: () => setError(null)

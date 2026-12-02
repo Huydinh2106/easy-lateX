@@ -7,6 +7,8 @@ import "./styles/app.css";
 const root = document.getElementById("root");
 if (!root) throw new Error("Renderer root element was not found");
 
+if (window.macMenu) document.documentElement.dataset.platform = "macos";
+
 createRoot(root).render(
   <StrictMode>
     <App />

@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { AiContextSnapshot, AppSettings, Diagnostic } from "@easy-latex/shared-types";
+import type { AiContextSnapshot, AiSelectionContext, AppSettings, Diagnostic } from "@easy-latex/shared-types";
 import { PanelResizer } from "./PanelResizer";
 import { getPanelLayout } from "./panelLayout";
 import { PdfViewer, type PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { ProblemsPanel } from "../features/problems/ProblemsPanel";
-import { AiChatPanel } from "../features/ai/AiChatPanel";
+import { AiChatPanel, type AiQuickActionRequest } from "../features/ai/AiChatPanel";
 import { PreviewCompileControls, type CompileControls } from "../features/compile/PreviewCompileControls";
 import type { PreviewMode } from "../hooks/usePreviewPanel";
 
@@ -33,8 +33,15 @@ interface Props {
   aiContext?: AiContextSnapshot | undefined;
   aiAccountId?: string | null | undefined;
   aiAccountName?: string | null | undefined;
+  aiPendingSelection?: AiSelectionContext | null | undefined;
+  aiSelectionNonce?: number | undefined;
+  onAiClearSelection?: (() => void) | undefined;
+  aiPendingQuickAction?: AiQuickActionRequest | null | undefined;
+  onAiConsumeQuickAction?: (() => void) | undefined;
   onAiBeforeSend?: (() => Promise<boolean> | boolean) | undefined;
   onAiOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onAiOpenPdf?: (() => void) | undefined;
+  onAiFixCompileErrors?: (() => void) | undefined;
   onAiSignIn?: (() => void) | undefined;
 }
 
@@ -65,7 +72,7 @@ export function WorkspaceFrame(props: Props) {
         <section className="editor-panel" aria-label="Document editor">{props.children}</section>
         {props.problemsOpen ? <PanelResizer label="Resize Problems panel" orientation="horizontal" direction={-1} value={panels.problemsHeight} minimum={120} maximum={panels.problemsMaximum} defaultValue={220}
           onChange={(value, persist) => props.onResize("problemsHeight", value, persist)} /> : null}
-        <ProblemsPanel diagnostics={props.diagnostics} log={props.log} open={props.problemsOpen} onToggle={props.onToggleProblems} onSelect={props.onSelectDiagnostic}/>
+        <ProblemsPanel diagnostics={props.diagnostics} log={props.log} open={props.problemsOpen} onToggle={props.onToggleProblems} onSelect={props.onSelectDiagnostic} onFixWithAi={props.onAiFixCompileErrors}/>
       </main>
       {props.pdfOpen ? <>
         <PanelResizer label="Resize preview panel" className="pdf-resizer" orientation="vertical" direction={-1} value={panels.pdfWidth} minimum={360} maximum={panels.pdfMaximum} defaultValue={520}
@@ -84,7 +91,14 @@ export function WorkspaceFrame(props: Props) {
           </div>
           <div className="preview-content preview-ai-content" hidden={props.previewMode !== "ai"}>
             <AiChatPanel context={props.aiContext} accountId={props.aiAccountId} accountName={props.aiAccountName}
-              hidden={props.previewMode !== "ai"} onBeforeSend={props.onAiBeforeSend} onOpenFile={props.onAiOpenFile}
+              hidden={props.previewMode !== "ai"}
+              pendingSelection={props.aiPendingSelection}
+              selectionNonce={props.aiSelectionNonce}
+              onClearSelection={props.onAiClearSelection}
+              pendingQuickAction={props.aiPendingQuickAction}
+              onConsumeQuickAction={props.onAiConsumeQuickAction}
+              onBeforeSend={props.onAiBeforeSend} onOpenFile={props.onAiOpenFile}
+              onOpenPdf={props.onAiOpenPdf}
               onSignIn={props.onAiSignIn} onClose={props.onClosePdf} />
           </div>
         </section>

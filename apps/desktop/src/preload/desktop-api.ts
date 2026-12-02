@@ -34,6 +34,8 @@ const channels = {
   synctexInverse: "synctex:inverse",
   gitStatus: "git:status",
   aiStatus: "ai:status",
+  aiSettingsGet: "ai:settings-get",
+  aiSettingsUpdate: "ai:settings-update",
   aiSessionList: "ai:session-list",
   aiSessionGet: "ai:session-get",
   aiSessionCreate: "ai:session-create",
@@ -41,6 +43,7 @@ const channels = {
   aiSend: "ai:send",
   aiCancel: "ai:cancel",
   aiApprovalResolve: "ai:approval-resolve",
+  aiOutlineResolve: "ai:outline-resolve",
   aiCheckpointRevert: "ai:checkpoint-revert",
   aiEvent: "ai:event",
   settingsAll: "settings:all",
@@ -116,6 +119,8 @@ export const desktopApi: DesktopApi = {
   },
   ai: {
     status: () => ipcRenderer.invoke(channels.aiStatus),
+    getSettings: () => ipcRenderer.invoke(channels.aiSettingsGet),
+    updateSettings: (input) => ipcRenderer.invoke(channels.aiSettingsUpdate, input),
     listSessions: (scope) => ipcRenderer.invoke(channels.aiSessionList, scope),
     getSession: (scope, sessionId) => ipcRenderer.invoke(channels.aiSessionGet, { scope, sessionId }),
     createSession: (scope) => ipcRenderer.invoke(channels.aiSessionCreate, scope),
@@ -123,6 +128,7 @@ export const desktopApi: DesktopApi = {
     sendMessage: (input) => ipcRenderer.invoke(channels.aiSend, input),
     cancelRun: (runId) => ipcRenderer.invoke(channels.aiCancel, runId),
     resolveApproval: (input) => ipcRenderer.invoke(channels.aiApprovalResolve, input),
+    resolveOutline: (input) => ipcRenderer.invoke(channels.aiOutlineResolve, input),
     revertCheckpoint: (scope, turnId, sessionId, messageId) =>
       ipcRenderer.invoke(channels.aiCheckpointRevert, {
         scope,

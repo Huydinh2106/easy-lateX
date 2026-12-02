@@ -11,12 +11,13 @@ export interface CompileControls {
 export function getCompileAction({ event, hasRoot, onCompile, onCancel }: CompileControls) {
   const cancelling = event.phase === "cancelling";
   const compiling = event.phase === "starting" || event.phase === "running" || cancelling;
+  const label = compiling ? (cancelling ? "Cancelling…" : "Cancel") : "Compile";
   return {
     compiling,
-    label: compiling ? (cancelling ? "Cancelling…" : "Cancel") : "Compile",
+    label,
     disabled: compiling ? cancelling : !hasRoot,
     run: compiling ? onCancel : onCompile
-  };
+  } as const;
 }
 
 export function PreviewCompileControls(props: CompileControls) {

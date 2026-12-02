@@ -1,7 +1,8 @@
 import { AccountDialog } from "./features/account/AccountDialog";
 import { useAccountController } from "./hooks/useAccountController";
 import { WorkspaceFrame } from "./components/WorkspaceFrame";
-import type { AiContextSnapshot } from "@easy-latex/shared-types";
+import type { AiContextSnapshot, AiSelectionContext } from "@easy-latex/shared-types";
+import type { AiQuickActionRequest } from "./features/ai/AiChatPanel";
 import { CircleAlert, FileText, Info, Users, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { SaveStatus } from "./components/SaveStatus";
@@ -22,6 +23,20 @@ export function App() {
   const editorRef = useRef<DocumentEditorHandle>(null);
   const [cursorLine, setCursorLine] = useState(1);
   const [notice, setNotice] = useState<string | null>(null);
+  const [projectSidebarCollapsed, setProjectSidebarCollapsed] = useState(false);
+  const [pendingAiSelection, setPendingAiSelection] = useState<AiSelectionContext | null>(null);
+  const [aiSelectionNonce, setAiSelectionNonce] = useState(0);
+  const [pendingAiQuickAction, setPendingAiQuickAction] = useState<AiQuickActionRequest | null>(null);
+
+  const projectName = workspace.projectResult?.project.name;
+  const workspacePath = workspace.projectResult?.project.workspacePath;
+  useEffect(() => {
+    setPendingAiSelection(null);
+    setPendingAiQuickAction(null);
+  }, [workspacePath]);
+  useEffect(() => {
+    if (window.macMenu) document.title = projectName ?? "Easy LaTeX";
+  }, [projectName]);
 
   useEffect(() => {
     const target = workspace.jumpTarget;
@@ -52,6 +67,8 @@ export function App() {
         account={auth.account.account}
         sessionPersistence={auth.account.sessionPersistence}
         busy={auth.busy || auth.authOpen}
+        sidebarCollapsed={projectSidebarCollapsed}
+        onToggleSidebar={() => setProjectSidebarCollapsed(collapsed => !collapsed)}
         onSignIn={() => auth.requireAccount()}
         onSignOut={() => void auth.signOut()}
         recentProjects={workspace.recentProjects}
@@ -88,14 +105,30 @@ export function App() {
     diagnostics: workspace.diagnostics,
     projectFiles: workspace.files.filter(entry => entry.kind === "file").map(entry => entry.path)
   };
+  const handleEditSelectionWithAi = (selection: AiSelectionContext) => {
+    setPendingAiSelection(selection);
+    setAiSelectionNonce(nonce => nonce + 1);
+    workspace.setPreviewMode("ai");
+  };
+  const handleFixCompileWithAi = () => {
+    setPendingAiQuickAction({ id: Date.now(), kind: "fix-compile" });
+    workspace.setPreviewMode("ai");
+  };
   return <WorkspaceFrame key={project.workspacePath} settings={workspace.settings} onResize={workspace.resizePanel} pdfOpen={workspace.pdfOpen}
     compile={compileControls}
     previewMode={workspace.previewMode}
     aiContext={aiContext}
     aiAccountId={auth.account.account?.id ?? null}
     aiAccountName={auth.account.account?.displayName ?? null}
+    aiPendingSelection={pendingAiSelection}
+    aiSelectionNonce={aiSelectionNonce}
+    onAiClearSelection={() => setPendingAiSelection(null)}
+    aiPendingQuickAction={pendingAiQuickAction}
+    onAiConsumeQuickAction={() => setPendingAiQuickAction(null)}
     onAiBeforeSend={workspace.save}
     onAiOpenFile={(path, line) => void workspace.openFileAtLine(path, line)}
+    onAiOpenPdf={() => workspace.setPreviewMode("pdf")}
+    onAiFixCompileErrors={handleFixCompileWithAi}
     onAiSignIn={() => auth.requireAccount()}
     pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} pdfHasErrors={Boolean(workspace.compileResult?.errors.length)} onClosePdf={() => { workspace.setPdfOpen(false); workspace.setPdfJumpTarget(null); }}
     onInverseSync={(input) => void workspace.syncFromPdf(input)} pdfJumpTarget={workspace.pdfJumpTarget}
@@ -119,6 +152,7 @@ export function App() {
     </>}
     toolbar={
       <CompileToolbar
+        projectName={project.name}
         engine={workspace.settings.compilerEngine}
         compile={compileControls}
         previewOpen={workspace.pdfOpen}
@@ -179,6 +213,7 @@ export function App() {
                   onProjectOutlineChange={outline.setProject}
                   onVisualOutlineOffsetChange={outline.setVisualOffset}
                   onSyncToPdf={(line, column, file) => void workspace.syncToPdf(line ?? cursorLine, column, file)}
+                  onEditSelectionWithAi={handleEditSelectionWithAi}
                 />
               ) : (
                 <div className="editor-empty"><FileText /><strong>Select a text file</strong><span>Choose a LaTeX source from the project explorer.</span></div>

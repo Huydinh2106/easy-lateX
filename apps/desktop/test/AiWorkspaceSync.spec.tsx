@@ -136,4 +136,74 @@ describe("AI workspace synchronization", () => {
     await act(() => view.result.current.openFileAtLine("main.tex", 12));
     expect(view.result.current.jumpTarget).toMatchObject({ path: "main.tex", line: 12 });
   });
+
+  it("updates compileResult and diagnostics on AI compile-completed without jarring switch away from AI panel", async () => {
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+    expect(view.result.current.previewMode).toBe("ai");
+
+    // 1. Intermediate failed compile updates diagnostics while staying on AI panel.
+    act(() => {
+      aiEventListener?.({
+        type: "compile-completed",
+        runId: "run-compile",
+        sessionId: "sess-1",
+        messageId: "msg-1",
+        result: {
+          success: false,
+          cancelled: false,
+          errors: [{ severity: "error", file: "main.tex", line: 4, message: "Undefined control sequence" }],
+          warnings: [],
+          duration: 450,
+          engine: "pdflatex",
+          rootDocument: "main.tex",
+          log: "! Undefined control sequence."
+        },
+        summary: {
+          success: false,
+          cancelled: false,
+          engine: "pdflatex",
+          rootDocument: "main.tex",
+          duration: 450,
+          errorCount: 1,
+          warningCount: 0,
+          attempt: 1,
+          maxRetries: 3
+        }
+      });
+    });
+
+    expect(view.result.current.previewMode).toBe("ai");
+    expect(view.result.current.diagnostics).toHaveLength(1);
+    expect(view.result.current.compileEvent.phase).toBe("failed");
+
+    // 2. Retry compile succeeds -> updates PDF URL and clears errors while keeping user in AI panel.
+    act(() => {
+      aiEventListener?.({
+        type: "compile-completed",
+        runId: "run-compile",
+        sessionId: "sess-1",
+        messageId: "msg-1",
+        result: compiled,
+        summary: {
+          success: true,
+          cancelled: false,
+          engine: "pdflatex",
+          rootDocument: "main.tex",
+          duration: 10,
+          errorCount: 0,
+          warningCount: 0,
+          attempt: 2,
+          maxRetries: 3,
+          pdfUrl
+        }
+      });
+    });
+
+    expect(view.result.current.previewMode).toBe("ai");
+    expect(view.result.current.compileResult?.pdfUrl).toBe(pdfUrl);
+    expect(view.result.current.diagnostics).toHaveLength(0);
+    expect(view.result.current.pdfStale).toBe(false);
+    expect(view.result.current.compileEvent.phase).toBe("success");
+  });
 });

@@ -465,6 +465,35 @@ export function useWorkspaceController() {
         return;
       }
 
+      if (event.type === "compile-completed") {
+        // Keep the user in the AI panel during self-fix loops; update PDF/diagnostics silently in the background.
+        const { result } = event;
+        const next = preserveLastPdf(compileResultRef.current, result);
+        if (next.pdfUrl !== compileResultRef.current?.pdfUrl) {
+          previewGeneration.current++;
+          navigationSequence.current++;
+          setPdfJumpTarget(null);
+        }
+        compileResultRef.current = next;
+        setCompileResult(next);
+        setPdfStale(Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current)));
+        setCompileEvent({
+          phase: result.cancelled ? "cancelled" : result.success ? "success" : "failed",
+          message: result.cancelled
+            ? "Compilation cancelled"
+            : result.success
+              ? "PDF updated"
+              : result.pdfUrl
+                ? "PDF updated with errors"
+                : "Compilation failed",
+          elapsed: result.duration
+        });
+        if (result.pdfUrl && !result.cancelled) {
+          captureProjectCover(projectResult.project.workspacePath, result.pdfUrl, result.compiledAt);
+        }
+        return;
+      }
+
       if (event.type === "checkpoint-reverted") {
         const { result } = event;
         for (const p of result.restoredPaths) agentMutatedPathsRef.current.set(p, now);
@@ -509,7 +538,7 @@ export function useWorkspaceController() {
         }
       }
     });
-  }, [loadFile, projectResult, refreshFiles]);
+  }, [captureProjectCover, loadFile, projectResult, refreshFiles]);
 
   const changeContent = useCallback((value: string): void => {
     setContent(value);

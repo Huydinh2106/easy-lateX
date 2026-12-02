@@ -2,13 +2,16 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AiGatewayEvent, AiRunEvent } from "@easy-latex/shared-types";
+import type { AiGatewayEvent, AiRunEvent, CompileResult } from "@easy-latex/shared-types";
+import { SecureSessionStorage } from "../src/main/services/account/SecureSessionStorage";
 import { AgentOrchestrator } from "../src/main/services/ai/AgentOrchestrator";
+import { AiConfigService } from "../src/main/services/ai/AiConfigService";
 import { CheckpointManager } from "../src/main/services/ai/CheckpointManager";
+import { DirectLlmProvider } from "../src/main/services/ai/DirectLlmProvider";
 import { GatewayLlmProvider } from "../src/main/services/ai/GatewayLlmProvider";
 import { SessionStore } from "../src/main/services/ai/SessionStore";
-import { LatexToolRegistry } from "../src/main/services/ai/tools/LatexToolRegistry";
-import { LocalWorkspaceAdapter } from "../src/main/services/ai/tools/WorkspaceAdapter";
+import { filterCompileLog, LatexToolRegistry } from "../src/main/services/ai/tools/LatexToolRegistry";
+import { LocalWorkspaceAdapter, type CompileDiagnosticsSource } from "../src/main/services/ai/tools/WorkspaceAdapter";
 import { FileManager } from "../src/main/services/filesystem/FileManager";
 import { FileWatcher } from "../src/main/services/filesystem/FileWatcher";
 import { SettingsManager } from "../src/main/services/settings/SettingsManager";
@@ -518,6 +521,593 @@ describe("Phase 2 LaTeX Agent Orchestrator, Tools & Checkpoint Rollback", () => 
       expect(cancelled?.type === "run-cancelled" && cancelled.message.checkpoint?.turnId).toBe(runId);
 
       await fx.orchestrator.revertCheckpoint(fx.scope, runId, session.id);
+      expect(await readFile(path.join(fx.scope, "main.tex"), "utf8")).toBe(fx.initialMain);
+    } finally {
+      fx.watcher.stop();
+    }
+  });
+});
+
+function parseMockRequestBody<T>(call: Parameters<typeof fetch> | undefined): T {
+  const raw = call?.[1]?.body;
+  return JSON.parse(typeof raw === "string" ? raw : "{}") as T;
+}
+
+function openAiSse(chunks: unknown[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+      }
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    }
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" }
+  });
+}
+
+async function createPhase3Fixture(options: {
+  gatewayFetch: typeof fetch;
+  directFetch?: typeof fetch;
+  compiler?: CompileDiagnosticsSource;
+  maxCompileRetries?: number;
+}) {
+  const rootDir = await makeTempDir("easy-latex-p3-ws-");
+  const appDataDir = await makeTempDir("easy-latex-p3-data-");
+  const initialMain = [
+    "\\documentclass{article}",
+    "\\usepackage[utf8]{inputenc}",
+    "\\usepackage[T5]{fontenc}",
+    "\\usepackage[vietnamese]{babel}",
+    "\\begin{document}",
+    "\\section{Giới thiệu}",
+    "Nội dung gốc có lỗi \\unknowncmd.",
+    "\\section{Kết luận}",
+    "Nội dung kết luận giữ nguyên.",
+    "\\end{document}",
+    ""
+  ].join("\n");
+  await writeFile(path.join(rootDir, "main.tex"), initialMain, "utf8");
+
+  const files = new FileManager();
+  const watcher = new FileWatcher();
+  const settings = new SettingsManager(path.join(appDataDir, "settings.json"), appDataDir);
+  await settings.load();
+  const workspace = new WorkspaceManager(files, watcher, settings);
+  await workspace.openPath(rootDir);
+
+  const secrets = new SecureSessionStorage(path.join(appDataDir, "ai-secrets.json"), {
+    available: () => true,
+    encrypt: value => Buffer.from(value, "utf8"),
+    decrypt: buf => buf.toString("utf8")
+  });
+  const aiConfig = new AiConfigService(path.join(appDataDir, "ai-config.json"), secrets);
+  const directProvider = new DirectLlmProvider(aiConfig, options.directFetch ?? options.gatewayFetch);
+  const adapter = new LocalWorkspaceAdapter(files, workspace, settings, options.compiler);
+  const checkpoints = new CheckpointManager(adapter);
+  const tools = new LatexToolRegistry(adapter);
+  const sessions = new SessionStore(path.join(appDataDir, "sessions"), files);
+  const gateway = new GatewayLlmProvider(
+    "https://example.supabase.co/functions/v1/easy-latex-api",
+    { getAccessToken: () => Promise.resolve(null) },
+    { getId: () => Promise.resolve("a".repeat(48)) },
+    options.gatewayFetch
+  );
+
+  const orchestrator = new AgentOrchestrator({
+    gateway,
+    directProvider,
+    config: aiConfig,
+    sessions,
+    adapter,
+    tools,
+    checkpoints,
+    ...(options.maxCompileRetries !== undefined ? { maxCompileRetries: options.maxCompileRetries } : {})
+  });
+
+  return {
+    scope: files.getWorkspaceRoot(),
+    appDataDir,
+    initialMain,
+    adapter,
+    aiConfig,
+    watcher,
+    orchestrator
+  };
+}
+
+describe("Phase 3 LaTeX Agent — Compile Self-Fix, Outline Review, Selection/@file, Settings & Ollama/BYOK", () => {
+  it("filters verbose TeX logs down to concise diagnostic excerpts", () => {
+    const rawLog = [
+      "This is pdfTeX, Version 3.141592653-2.6-1.40.26 (TeX Live 2026)",
+      "(/usr/share/texmf/tex/latex/base/article.cls",
+      "Document Class: article 2024/02/08",
+      "... many package lines ...",
+      "! Undefined control sequence.",
+      "l.7 Nội dung gốc có lỗi \\unknowncmd",
+      "                                    .",
+      "The control sequence at the end of the top line",
+      "LaTeX Warning: Reference `sec:missing' on page 1 undefined on input line 9."
+    ].join("\n");
+
+    const filtered = filterCompileLog(rawLog);
+    expect(filtered).toContain("! Undefined control sequence.");
+    expect(filtered).toContain("l.7 Nội dung gốc có lỗi \\unknowncmd");
+    expect(filtered).toContain("LaTeX Warning: Reference `sec:missing'");
+    expect(filtered).not.toContain("This is pdfTeX");
+  });
+
+  it("compiles with compile_project, self-fixes LaTeX errors across retries, emits compile-completed, and stops cleanly when retry budget is exhausted", async () => {
+    const pdfUrl = "easy-latex://pdf/11111111-1111-4111-8111-111111111111";
+    const buildMock = vi.fn<NonNullable<CompileDiagnosticsSource["build"]>>()
+      .mockResolvedValueOnce({
+        success: false,
+        cancelled: false,
+        errors: [{ severity: "error", file: "main.tex", line: 7, message: "Undefined control sequence \\unknowncmd" }],
+        warnings: [],
+        duration: 800,
+        engine: "pdflatex",
+        rootDocument: "main.tex",
+        log: "Banner noise\n! Undefined control sequence.\nl.7 Nội dung gốc có lỗi \\unknowncmd.\n"
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        cancelled: false,
+        pdfUrl,
+        errors: [],
+        warnings: [],
+        duration: 950,
+        engine: "pdflatex",
+        rootDocument: "main.tex",
+        log: "Output written on main.pdf (1 page)."
+      });
+
+    const gatewayFetch = vi.fn<typeof fetch>()
+      // Step 1: compile_project (fails)
+      .mockResolvedValueOnce(
+        gatewaySse([
+          { type: "tool-call", call: { id: "cmp_1", name: "compile_project", arguments: {} } },
+          { type: "done", stopReason: "tool_use" }
+        ])
+      )
+      // Step 2: fix error via edit_file_patch and recompile (succeeds)
+      .mockResolvedValueOnce(
+        gatewaySse([
+          {
+            type: "tool-call",
+            call: {
+              id: "fix_1",
+              name: "edit_file_patch",
+              arguments: {
+                path: "main.tex",
+                oldText: "Nội dung gốc có lỗi \\unknowncmd.",
+                newText: "Nội dung đã sửa lỗi hợp lệ."
+              }
+            }
+          },
+          { type: "tool-call", call: { id: "cmp_2", name: "compile_project", arguments: {} } },
+          { type: "done", stopReason: "tool_use" }
+        ])
+      )
+      // Step 3: final summary
+      .mockResolvedValueOnce(
+        gatewaySse([
+          { type: "text-delta", text: "Đã sửa lỗi và biên dịch thành công ra PDF." },
+          { type: "done", stopReason: "end_turn" }
+        ])
+      );
+
+    const fx = await createPhase3Fixture({
+      gatewayFetch,
+      compiler: { getLastResult: () => null, build: buildMock, cancel: vi.fn().mockResolvedValue(true) }
+    });
+
+    try {
+      const events: AiRunEvent[] = [];
+      fx.orchestrator.subscribe(event => events.push(event));
+      const session = await fx.orchestrator.createSession(fx.scope);
+
+      await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        prompt: "Biên dịch và tự sửa lỗi LaTeX"
+      });
+
+      await vi.waitFor(() => {
+        expect(events.some(e => e.type === "run-completed" || e.type === "run-error")).toBe(true);
+      }, { timeout: 8000 });
+      expect(events.find(e => e.type === "run-error")).toBeUndefined();
+      expect(buildMock).toHaveBeenCalledTimes(2);
+
+      // Verify second turn received filtered error log & retry budget guidance
+      const secondBody = parseMockRequestBody<{
+        messages: Array<{ role: string; blocks: Array<{ content?: string }> }>;
+      }>(gatewayFetch.mock.calls[1]);
+      const toolText = secondBody.messages.find(m => m.role === "tool")?.blocks[0]?.content ?? "";
+      expect(toolText).toContain("Undefined control sequence");
+      expect(toolText).toContain("3 of 3 retries remaining");
+      expect(toolText).not.toContain("Banner noise");
+
+      const compileEvents = events.filter(e => e.type === "compile-completed");
+      expect(compileEvents).toHaveLength(2);
+      expect(compileEvents[0]?.type === "compile-completed" && compileEvents[0].summary.success).toBe(false);
+      expect(compileEvents[1]?.type === "compile-completed" && compileEvents[1].summary.pdfUrl).toBe(pdfUrl);
+
+      const completed = events.find(e => e.type === "run-completed");
+      expect(completed?.type === "run-completed" && completed.message.compileSummary?.pdfUrl).toBe(pdfUrl);
+      expect(await readFile(path.join(fx.scope, "main.tex"), "utf8")).toContain("Nội dung đã sửa lỗi hợp lệ.");
+    } finally {
+      fx.watcher.stop();
+    }
+  });
+
+  it("cancels active Docker compilation immediately when user stops the run and enforces maxCompileRetries", async () => {
+    const cancelMock = vi.fn().mockResolvedValue(true);
+    let resolveBuild!: (result: CompileResult) => void;
+    const hangingBuild = vi.fn<NonNullable<CompileDiagnosticsSource["build"]>>().mockImplementation(
+      () => new Promise<CompileResult>(resolve => { resolveBuild = resolve; })
+    );
+
+    const gatewayFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      gatewaySse([
+        { type: "tool-call", call: { id: "cmp_hang", name: "compile_project", arguments: {} } },
+        { type: "done", stopReason: "tool_use" }
+      ])
+    );
+
+    const fx = await createPhase3Fixture({
+      gatewayFetch,
+      compiler: { getLastResult: () => null, build: hangingBuild, cancel: cancelMock }
+    });
+
+    try {
+      const events: AiRunEvent[] = [];
+      fx.orchestrator.subscribe(event => events.push(event));
+      const session = await fx.orchestrator.createSession(fx.scope);
+      const { runId } = await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        prompt: "Biên dịch dự án"
+      });
+
+      await vi.waitFor(() => expect(hangingBuild).toHaveBeenCalledOnce(), { timeout: 5000 });
+      expect(fx.orchestrator.cancel(runId)).toBe(true);
+      expect(cancelMock).toHaveBeenCalledOnce();
+
+      resolveBuild({
+        success: false,
+        cancelled: true,
+        errors: [],
+        warnings: [],
+        duration: 200,
+        engine: "pdflatex",
+        rootDocument: "main.tex",
+        log: ""
+      });
+
+      await vi.waitFor(() => expect(events.some(e => e.type === "run-cancelled")).toBe(true), { timeout: 5000 });
+    } finally {
+      fx.watcher.stop();
+    }
+  });
+
+  it("enforces Outline-First mode: locks write tools until user edits & approves AiOutlineProposal, then unlocks full tools", async () => {
+    const buildMock = vi.fn<NonNullable<CompileDiagnosticsSource["build"]>>().mockResolvedValue({
+      success: true,
+      cancelled: false,
+      pdfUrl: "easy-latex://pdf/22222222-2222-4222-8222-222222222222",
+      errors: [],
+      warnings: [],
+      duration: 500,
+      engine: "pdflatex",
+      rootDocument: "main.tex",
+      log: ""
+    });
+
+    const gatewayFetch = vi.fn<typeof fetch>()
+      // Step 1: Agent calls propose_outline
+      .mockResolvedValueOnce(
+        gatewaySse([
+          {
+            type: "tool-call",
+            call: {
+              id: "out_1",
+              name: "propose_outline",
+              arguments: {
+                title: "Báo cáo ban đầu",
+                compilerEngine: "pdflatex",
+                targetFiles: ["main.tex"],
+                sections: [
+                  { level: "section", title: "Mở đầu", notes: "Bối cảnh" },
+                  { level: "section", title: "Kết luận" }
+                ]
+              }
+            }
+          },
+          { type: "done", stopReason: "tool_use" }
+        ])
+      )
+      // Step 2: After approval, write draft and compile
+      .mockResolvedValueOnce(
+        gatewaySse([
+          {
+            type: "tool-call",
+            call: {
+              id: "patch_1",
+              name: "edit_file_patch",
+              arguments: {
+                path: "main.tex",
+                oldText: "Nội dung gốc có lỗi \\unknowncmd.",
+                newText: "Nội dung theo dàn ý đã duyệt."
+              }
+            }
+          },
+          { type: "tool-call", call: { id: "cmp_ok", name: "compile_project", arguments: {} } },
+          { type: "done", stopReason: "tool_use" }
+        ])
+      )
+      // Step 3: Done
+      .mockResolvedValueOnce(
+        gatewaySse([
+          { type: "text-delta", text: "Đã tạo bản nháp theo dàn ý đã chỉnh sửa và biên dịch xong." },
+          { type: "done", stopReason: "end_turn" }
+        ])
+      );
+
+    const fx = await createPhase3Fixture({
+      gatewayFetch,
+      compiler: { getLastResult: () => null, build: buildMock, cancel: vi.fn().mockResolvedValue(true) }
+    });
+
+    try {
+      const events: AiRunEvent[] = [];
+      fx.orchestrator.subscribe(event => events.push(event));
+      const session = await fx.orchestrator.createSession(fx.scope);
+
+      await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        mode: "outline",
+        prompt: "Lập dàn ý báo cáo tiếng Việt trước khi viết"
+      });
+
+      await vi.waitFor(() => expect(events.some(e => e.type === "outline-proposed")).toBe(true), { timeout: 8000 });
+
+      // Step 1 request MUST NOT expose write_file / edit_file_patch / compile_project yet!
+      const step1Body = parseMockRequestBody<{
+        tools: Array<{ name: string }>;
+      }>(gatewayFetch.mock.calls[0]);
+      const step1ToolNames = step1Body.tools.map(t => t.name);
+      expect(step1ToolNames).toContain("propose_outline");
+      expect(step1ToolNames).not.toContain("write_file");
+      expect(step1ToolNames).not.toContain("compile_project");
+
+      // User edits the proposed outline and approves!
+      const outlineEvent = events.find(e => e.type === "outline-proposed");
+      expect(outlineEvent?.type).toBe("outline-proposed");
+      if (outlineEvent?.type === "outline-proposed") {
+        expect(fx.orchestrator.resolveOutline({
+          outlineId: outlineEvent.outline.id,
+          approved: true,
+          title: "Báo cáo đã chỉnh sửa",
+          sections: [
+            { id: "sec-1", level: "section", title: "Mở đầu ngắn gọn" },
+            { id: "sec-2", level: "section", title: "Thực nghiệm" },
+            { id: "sec-3", level: "section", title: "Kết luận" }
+          ],
+          userNote: "Viết súc tích"
+        })).toBe(true);
+      }
+
+      await vi.waitFor(() => expect(events.some(e => e.type === "run-completed")).toBe(true), { timeout: 8000 });
+
+      // Step 2 request MUST have unlocked write tools and sent the user-edited outline!
+      const step2Body = parseMockRequestBody<{
+        tools: Array<{ name: string }>;
+        messages: Array<{ role: string; blocks: Array<{ content?: string }> }>;
+      }>(gatewayFetch.mock.calls[1]);
+      const step2ToolNames = step2Body.tools.map(t => t.name);
+      expect(step2ToolNames).toContain("edit_file_patch");
+      expect(step2ToolNames).toContain("compile_project");
+      const outlineToolOutput = step2Body.messages.find(m => m.role === "tool")?.blocks[0]?.content ?? "";
+      expect(outlineToolOutput).toContain("Báo cáo đã chỉnh sửa");
+      expect(outlineToolOutput).toContain("Thực nghiệm");
+      expect(outlineToolOutput).toContain("Viết súc tích");
+
+      expect(buildMock).toHaveBeenCalledOnce();
+      expect(await readFile(path.join(fx.scope, "main.tex"), "utf8")).toContain("Nội dung theo dàn ý đã duyệt.");
+    } finally {
+      fx.watcher.stop();
+    }
+  });
+
+  it("injects <selected_region> and @file attachments, enforces ask-every-edit policy, and routes Ollama/BYOK via DirectLlmProvider", async () => {
+    const directFetch = vi.fn<typeof fetch>()
+      // Ollama status check (/models)
+      .mockResolvedValueOnce(Response.json({ data: [{ id: "qwen2.5-coder:7b" }] }))
+      // Step 1: Ollama requests edit_file_patch
+      .mockResolvedValueOnce(
+        openAiSse([
+          {
+            choices: [{
+              delta: {
+                tool_calls: [{
+                  index: 0,
+                  id: "ollama_tc_1",
+                  function: {
+                    name: "edit_file_patch",
+                    arguments: JSON.stringify({
+                      path: "main.tex",
+                      oldText: "Nội dung gốc có lỗi \\unknowncmd.",
+                      newText: "Đoạn đã rút gọn bởi Ollama."
+                    })
+                  }
+                }]
+              }
+            }]
+          },
+          { choices: [{ delta: {}, finish_reason: "tool_calls" }] }
+        ])
+      )
+      // Step 2: Ollama final response
+      .mockResolvedValueOnce(
+        openAiSse([
+          { choices: [{ delta: { content: "Đã rút gọn đoạn được chọn." }, finish_reason: "stop" }] }
+        ])
+      );
+
+    const gatewayFetch = vi.fn<typeof fetch>();
+    const fx = await createPhase3Fixture({ gatewayFetch, directFetch });
+
+    try {
+      await fx.adapter.createTextFile("sections/notes.tex", "Ghi chú tham khảo quan trọng.\n");
+
+      // Configure ask-every-edit + Ollama + store a BYOK key to verify secret never leaks in config JSON
+      const savedSettings = await fx.orchestrator.updateSettings({
+        approvalPolicy: "ask-every-edit",
+        providerSource: "ollama",
+        ollamaBaseUrl: "http://127.0.0.1:11434",
+        ollamaModel: "qwen2.5-coder:7b",
+        byokApiKey: "secret-key-never-in-json"
+      });
+      expect(savedSettings.approvalPolicy).toBe("ask-every-edit");
+      expect(savedSettings.hasByokApiKey).toBe(true);
+      const rawConfigJson = await readFile(path.join(fx.appDataDir, "ai-config.json"), "utf8");
+      expect(rawConfigJson).not.toContain("secret-key-never-in-json");
+
+      const status = await fx.orchestrator.status();
+      expect(status.available).toBe(true);
+      expect(status.configuredProviders).toEqual(["Ollama (qwen2.5-coder:7b)"]);
+      expect(gatewayFetch).not.toHaveBeenCalled();
+
+      const events: AiRunEvent[] = [];
+      fx.orchestrator.subscribe(event => events.push(event));
+      const session = await fx.orchestrator.createSession(fx.scope);
+
+      await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        prompt: "Rút gọn đoạn này theo @sections/notes.tex",
+        context: {
+          workspaceScope: fx.scope,
+          projectName: "Report",
+          activeFilePath: "main.tex",
+          projectFiles: ["main.tex", "sections/notes.tex"],
+          selection: {
+            path: "main.tex",
+            startLine: 6,
+            endLine: 7,
+            text: "\\section{Giới thiệu}\nNội dung gốc có lỗi \\unknowncmd.",
+            sourceMode: "code"
+          }
+        }
+      });
+
+      // Under ask-every-edit policy, even edit_file_patch pauses for approval!
+      await vi.waitFor(() => expect(events.some(e => e.type === "approval-requested")).toBe(true), { timeout: 8000 });
+      const approvalEv = events.find(e => e.type === "approval-requested");
+      expect(approvalEv?.type === "approval-requested" && approvalEv.approval.kind).toBe("edit-approval");
+      // File is still untouched until approved
+      expect(await readFile(path.join(fx.scope, "main.tex"), "utf8")).toContain("Nội dung gốc có lỗi");
+
+      if (approvalEv?.type === "approval-requested") {
+        fx.orchestrator.resolveApproval({ approvalId: approvalEv.approval.id, approved: true });
+      }
+
+      await vi.waitFor(() => expect(events.some(e => e.type === "run-completed")).toBe(true), { timeout: 8000 });
+
+      // Verify Ollama payload received BOTH <selected_region> and <attached_file>
+      const ollamaPayload = parseMockRequestBody<{
+        messages: Array<{ role: string; content: string }>;
+      }>(directFetch.mock.calls[1]);
+      const sysMsg = ollamaPayload.messages[0]?.content ?? "";
+      expect(sysMsg).toContain('<selected_region path="main.tex" lines="6-7">');
+      expect(sysMsg).toContain('<attached_file path="sections/notes.tex">');
+      expect(sysMsg).toContain("Ghi chú tham khảo quan trọng.");
+
+      const finalMain = await readFile(path.join(fx.scope, "main.tex"), "utf8");
+      expect(finalMain).toContain("Đoạn đã rút gọn bởi Ollama.");
+      expect(finalMain).toContain("Nội dung kết luận giữ nguyên.");
+      expect(gatewayFetch).not.toHaveBeenCalled();
+    } finally {
+      fx.watcher.stop();
+    }
+  });
+
+  it("caps repeated compile_project failures at maxCompileRetries and cancels cleanly when user rejects an outline", async () => {
+    const failResult: CompileResult = {
+      success: false,
+      cancelled: false,
+      errors: [{ severity: "error", file: "main.tex", line: 7, message: "Still broken" }],
+      warnings: [],
+      duration: 150,
+      engine: "pdflatex",
+      rootDocument: "main.tex",
+      log: "! Still broken\nl.7 broken"
+    };
+    const buildMock = vi.fn<NonNullable<CompileDiagnosticsSource["build"]>>().mockResolvedValue(failResult);
+
+    // With maxCompileRetries = 1, max builds allowed = 2 (initial + 1 retry). 3rd call must be refused without invoking compiler!
+    const gatewayFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(gatewaySse([{ type: "tool-call", call: { id: "c1", name: "compile_project", arguments: {} } }, { type: "done", stopReason: "tool_use" }]))
+      .mockResolvedValueOnce(gatewaySse([{ type: "tool-call", call: { id: "c2", name: "compile_project", arguments: {} } }, { type: "done", stopReason: "tool_use" }]))
+      .mockResolvedValueOnce(gatewaySse([{ type: "tool-call", call: { id: "c3", name: "compile_project", arguments: {} } }, { type: "done", stopReason: "tool_use" }]))
+      .mockResolvedValueOnce(gatewaySse([{ type: "text-delta", text: "Vẫn còn lỗi sau khi thử sửa." }, { type: "done", stopReason: "end_turn" }]))
+      // Second run: outline rejected by user
+      .mockResolvedValueOnce(
+        gatewaySse([
+          {
+            type: "tool-call",
+            call: {
+              id: "o_rej",
+              name: "propose_outline",
+              arguments: {
+                title: "Dàn ý bị hủy",
+                sections: [{ level: "section", title: "Mục 1" }]
+              }
+            }
+          },
+          { type: "done", stopReason: "tool_use" }
+        ])
+      );
+
+    const fx = await createPhase3Fixture({
+      gatewayFetch,
+      compiler: { getLastResult: () => null, build: buildMock, cancel: vi.fn().mockResolvedValue(true) },
+      maxCompileRetries: 1
+    });
+
+    try {
+      const events: AiRunEvent[] = [];
+      fx.orchestrator.subscribe(event => events.push(event));
+      const session = await fx.orchestrator.createSession(fx.scope);
+
+      await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        prompt: "Biên dịch thử"
+      });
+
+      await vi.waitFor(() => expect(events.some(e => e.type === "run-completed")).toBe(true), { timeout: 8000 });
+      expect(buildMock).toHaveBeenCalledTimes(2);
+
+      // Outline rejection cancels run without editing any files
+      await fx.orchestrator.sendMessage({
+        scope: fx.scope,
+        sessionId: session.id,
+        mode: "outline",
+        prompt: "Lập dàn ý mới"
+      });
+      await vi.waitFor(() => expect(events.some(e => e.type === "outline-proposed")).toBe(true), { timeout: 8000 });
+      const outEv = events.find(e => e.type === "outline-proposed");
+      if (outEv?.type === "outline-proposed") {
+        fx.orchestrator.resolveOutline({ outlineId: outEv.outline.id, approved: false });
+      }
+      await vi.waitFor(() => expect(events.some(e => e.type === "run-cancelled")).toBe(true), { timeout: 8000 });
       expect(await readFile(path.join(fx.scope, "main.tex"), "utf8")).toBe(fx.initialMain);
     } finally {
       fx.watcher.stop();

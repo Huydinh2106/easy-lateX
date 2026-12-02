@@ -1,7 +1,7 @@
-import { Code2, FilePenLine } from 'lucide-react';
+import { Code2, FilePenLine, Sparkles } from 'lucide-react';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { parseVisualDocument } from '@easy-latex/latex';
-import type { Diagnostic } from '@easy-latex/shared-types';
+import type { AiSelectionContext, Diagnostic } from '@easy-latex/shared-types';
 import { LatexEditor, type LatexEditorHandle } from './LatexEditor';
 import { VisualEditor, type VisualEditorHandle } from './visual/VisualEditor';
 import { latexPreamble, readArticleLayout, stripLatexComments } from './visual/articleLayout';
@@ -28,6 +28,7 @@ interface Props {
   onProjectOutlineChange?(outline: ProjectOutline | null): void;
   onVisualOutlineOffsetChange?(offset: number | undefined): void;
   onSyncToPdf?(line?: number, column?: number, file?: string): void;
+  onEditSelectionWithAi?(selection: AiSelectionContext): void;
 }
 
 export interface DocumentEditorHandle extends LatexEditorHandle {
@@ -43,6 +44,7 @@ interface SourceJumpOptions {
 export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function DocumentEditor(props, forwardedRef) {
   const [mode, setMode] = useState<'code' | 'visual'>('code');
   const [visualToolbarHost, setVisualToolbarHost] = useState<HTMLDivElement | null>(null);
+  const [codeSelection, setCodeSelection] = useState<AiSelectionContext | null>(null);
   const currentLine = useRef(1);
   const visualLocation = useRef<VisualSourcePosition | null>(null);
   const [jump, setJump] = useState<(SourceJumpOptions & {mode: 'code' | 'visual'; position: VisualSourcePosition}) | null>(null);
@@ -209,11 +211,42 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
     }
   };
 
+  const handleVisualEditWithAi = (range: { from: number; to: number }) => {
+    if (!props.onEditSelectionWithAi) return;
+    const text = visualValue.slice(range.from, range.to);
+    if (!text.trim()) return;
+    const startPos = positionForOffset(range.from);
+    const endPos = positionForOffset(Math.max(range.from, range.to - 1));
+    const targetPath = startPos?.path ?? props.path;
+    const startLine = startPos?.line ?? 1;
+    const endLine = endPos && endPos.path === targetPath ? Math.max(startLine, endPos.line) : startLine;
+    props.onEditSelectionWithAi({
+      path: targetPath,
+      startLine,
+      endLine,
+      text,
+      sourceMode: 'visual'
+    });
+  };
+
   return <div className="document-editor">
     <div className={`document-mode-bar${visualActive ? ' document-mode-bar-visual' : ''}`}>
       {!visualActive && <span className="document-file-name" title={props.path}>{props.path.split('/').at(-1)}</span>}
       {isTex && <div className="document-visual-toolbar" ref={setVisualToolbarHost} hidden={!visualActive}/>}
       <div className="document-bar-actions">
+        {!visualActive && !props.readOnly && codeSelection && props.onEditSelectionWithAi ? (
+          <button
+            type="button"
+            className="document-ai-edit-btn"
+            aria-label="Sửa phần này với AI"
+            title={`Gửi vùng chọn (${codeSelection.path}:${codeSelection.startLine}-${codeSelection.endLine}) sang AI`}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => props.onEditSelectionWithAi?.(codeSelection)}
+          >
+            <Sparkles aria-hidden="true" />
+            <span>Sửa phần này với AI</span>
+          </button>
+        ) : null}
         {isTex ? <button className="document-mode-switch" type="button" role="switch" aria-label="Visual mode" aria-checked={visualActive}
           title={visualActive ? 'Switch to Code mode' : 'Switch to Visual mode'} onMouseDown={event => {if (visualActive) event.preventDefault();}} onClick={toggleMode}>
           <span className="document-mode-thumb" aria-hidden="true"/>
@@ -222,7 +255,7 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
         </button> : <span className="document-mode-caption">Plain text</span>}
       </div>
     </div>
-    <div className="document-code" hidden={visualActive}><LatexEditor {...props} hidden={visualActive} ref={code} onCursorLineChange={line => {if (!visualActive) handleCursorLineChange(line);}}/></div>
+    <div className="document-code" hidden={visualActive}><LatexEditor {...props} hidden={visualActive} ref={code} onCursorLineChange={line => {if (!visualActive) handleCursorLineChange(line);}} onSelectionChange={selection => {if (!visualActive) setCodeSelection(selection);}}/></div>
     {isTex ? <div className="document-visual" hidden={!visualActive}><VisualEditor key={props.visualRoot ?? props.path} {...props} ref={visual}
       path={projection ? props.visualRoot! : props.path} sourcePath={props.path} value={visualValue} sourceValue={props.value} layout={layout} toolbarHost={visualToolbarHost}
       projectSource={projection ? source => composeVisualProject(props.visualRoot!, new Map(projection.sources).set(props.path, source))?.text ?? null : undefined}
@@ -231,6 +264,7 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
       mediaSourceAt={media && projection ? offset => projection.spans.find(span => span.start <= offset && offset < span.end)?.path ?? props.path : undefined}
       canEditRange={projection ? (from, to) => canEditVisualRange(projection, from, to, props.path) : undefined}
       defaultInsertOffset={defaultInsertOffset}
+      onEditWithAi={props.onEditSelectionWithAi ? handleVisualEditWithAi : undefined}
       onChange={next => {
         if (!projection) {props.onChange(next); return;}
         if (projection.text !== visualValueRef.current) return false;

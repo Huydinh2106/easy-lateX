@@ -6,8 +6,10 @@ import { AccountManager } from "./services/account/AccountManager";
 import { SecureSessionStorage } from "./services/account/SecureSessionStorage";
 import { normalizeApiUrl, readReleaseApiUrl } from './services/account/ApiConfiguration';
 import { AgentOrchestrator } from "./services/ai/AgentOrchestrator";
+import { AiConfigService } from "./services/ai/AiConfigService";
 import { CheckpointManager } from "./services/ai/CheckpointManager";
 import { DeviceIdentity } from "./services/ai/DeviceIdentity";
+import { DirectLlmProvider } from "./services/ai/DirectLlmProvider";
 import { GatewayLlmProvider } from "./services/ai/GatewayLlmProvider";
 import { SessionStore } from "./services/ai/SessionStore";
 import { LatexToolRegistry } from "./services/ai/tools/LatexToolRegistry";
@@ -23,6 +25,7 @@ import { registerProjectIpc } from "./ipc/project.ipc";
 import { registerSettingsIpc } from "./ipc/settings.ipc";
 import { registerSyncTeXIpc } from "./ipc/synctex.ipc";
 import { registerVisualIpc } from "./ipc/visual.ipc";
+import { registerMacApplicationMenu } from "./macApplicationMenu";
 import { ArtifactRegistry } from "./services/compiler/ArtifactRegistry";
 import { CompileManager } from "./services/compiler/CompileManager";
 import { DEFAULT_COMPILER_IMAGE, DockerLatexCompiler } from "./services/compiler/DockerLatexCompiler";
@@ -60,12 +63,13 @@ function createWindow(): BrowserWindow {
     backgroundColor: "#fafafa",
     icon,
     title: "Easy LaTeX",
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    titleBarStyle: "hidden",
     titleBarOverlay: process.platform === "darwin" ? true : {
       color: "#00000000",
       symbolColor: "#525252",
       height: 44
     },
+    ...(process.platform === "darwin" ? { trafficLightPosition: { x: 16, y: 16 } } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -122,6 +126,13 @@ async function bootstrap(): Promise<void> {
     }), async url => { await shell.openExternal(url); });
   const aiApiUrl = process.env.EASY_LATEX_AI_API_URL?.trim() || apiUrl;
   const usesCustomAiOverride = Boolean(process.env.EASY_LATEX_AI_API_URL?.trim());
+  const aiSecrets = new SecureSessionStorage(path.join(app.getPath("userData"), "ai-secrets.json"), {
+    available: () => safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text"),
+    encrypt: value => safeStorage.encryptString(value),
+    decrypt: value => safeStorage.decryptString(value)
+  });
+  const aiConfig = new AiConfigService(path.join(app.getPath("userData"), "ai-config.json"), aiSecrets);
+  const aiDirectProvider = new DirectLlmProvider(aiConfig);
   const aiWorkspaceAdapter = new LocalWorkspaceAdapter(files, workspace, settings, compiler);
   const aiCheckpoints = new CheckpointManager(aiWorkspaceAdapter);
   const aiTools = new LatexToolRegistry(aiWorkspaceAdapter);
@@ -138,6 +149,8 @@ async function bootstrap(): Promise<void> {
       },
       new DeviceIdentity(path.join(app.getPath("userData"), "ai-device.json"))
     ),
+    directProvider: aiDirectProvider,
+    config: aiConfig,
     sessions: new SessionStore(path.join(app.getPath("userData"), "ai-sessions"), files),
     adapter: aiWorkspaceAdapter,
     tools: aiTools,
@@ -173,7 +186,8 @@ async function bootstrap(): Promise<void> {
 
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
-  Menu.setApplicationMenu(null);
+  if (process.platform === "darwin") registerMacApplicationMenu(getWindow);
+  else Menu.setApplicationMenu(null);
   mainWindow = createWindow();
 }
 
