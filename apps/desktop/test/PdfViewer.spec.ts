@@ -94,28 +94,68 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("continuous PDF preview", () => {
-  it("puts Compile and Cancel at the start of the preview toolbar", () => {
+  it("puts Recompile, Cancel, and the Auto Compile menu at the start of the preview toolbar", () => {
     const build = vi.fn();
     const cancel = vi.fn();
-    const preview = (phase: "idle" | "running") => React.createElement(PdfViewer, {
+    const setAutoCompile = vi.fn();
+    const preview = (phase: "idle" | "running", autoCompile = false, hasRoot = true) => React.createElement(PdfViewer, {
       stale: false,
       onClose: vi.fn(),
       toolbarAction: React.createElement(PreviewCompileControls, {
         event: { phase, message: phase === "idle" ? "Ready to compile" : "Compiling…" },
-        hasRoot: true, onCompile: build, onCancel: cancel
+        hasRoot, autoCompile, onCompile: build, onCancel: cancel, onSetAutoCompile: setAutoCompile
       })
     });
-    const view = render(preview("idle"));
-    const compileButton = screen.getByRole("button", { name: "Compile" });
-    expect(compileButton.closest("header")?.querySelector("button")).toBe(compileButton);
+    const view = render(preview("idle", false));
+    const recompileButton = screen.getByRole("button", { name: "Recompile" });
+    expect(recompileButton.closest("header")?.querySelector("button")).toBe(recompileButton);
     expect(screen.queryByText("PDF", { exact: true })).toBeNull();
-    fireEvent.click(compileButton);
+    fireEvent.click(recompileButton);
     expect(build).toHaveBeenCalledOnce();
-    view.rerender(preview("running"));
+
+    // Open Auto Compile dropdown and switch from Off -> On
+    const optionsButton = screen.getByRole("button", { name: "Compile options" });
+    expect(optionsButton.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(optionsButton);
+    expect(optionsButton.getAttribute("aria-expanded")).toBe("true");
+    const menu = screen.getByRole("menu", { name: "Auto Compile" });
+    const onItem = screen.getByRole("menuitemradio", { name: "On" });
+    const offItem = screen.getByRole("menuitemradio", { name: "Off" });
+    expect(menu).toBeTruthy();
+    expect(onItem.getAttribute("aria-checked")).toBe("false");
+    expect(offItem.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(onItem);
+    expect(setAutoCompile).toHaveBeenCalledExactlyOnceWith(true);
+    expect(screen.queryByRole("menu", { name: "Auto Compile" })).toBeNull();
+
+    // Rerender with autoCompile enabled, verify On is checked and switching back to Off works
+    view.rerender(preview("idle", true));
+    fireEvent.click(screen.getByRole("button", { name: "Compile options" }));
+    expect(screen.getByRole("menuitemradio", { name: "On" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "Off" }).getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "On" }));
+    expect(setAutoCompile).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Compile options" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Off" }));
+    expect(setAutoCompile).toHaveBeenLastCalledWith(false);
+
+    // Escape closes the dropdown and returns focus to the trigger
+    fireEvent.click(screen.getByRole("button", { name: "Compile options" }));
+    fireEvent.keyDown(screen.getByRole("menu", { name: "Auto Compile" }), { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Auto Compile" })).toBeNull();
+
+    // Running state shows Cancel while keeping Compile options clickable
+    view.rerender(preview("running", true));
     const cancelButton = screen.getByRole("button", { name: "Cancel" });
     expect(cancelButton.closest("header")?.querySelector("button")).toBe(cancelButton);
     fireEvent.click(cancelButton);
     expect(cancel).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Compile options" })).not.toHaveProperty("disabled", true);
+
+    // Without a root document, Recompile is disabled while Compile options stays interactive
+    view.rerender(preview("idle", false, false));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Recompile" }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Compile options" }).disabled).toBe(false);
   });
 
   it("lists every page but renders only nearby pages and releases offscreen canvases", async () => {

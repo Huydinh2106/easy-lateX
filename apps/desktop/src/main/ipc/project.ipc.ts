@@ -1,9 +1,9 @@
 import { ipcMain, type BrowserWindow } from "electron";
 import { channels } from "./channels";
 import { assertString, assertTrustedSender, parseSaveCoverInput } from "./validation";
-import type { WorkspaceManager } from "../services/workspace/WorkspaceManager";
+import type { ProjectService } from "../services/project/ProjectService";
 
-export function registerProjectIpc(workspace: WorkspaceManager, getWindow: () => BrowserWindow | null): void {
+export function registerProjectIpc(workspace: ProjectService, getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(channels.projectOpen, async (event) => {
     const window = getWindow();
     assertTrustedSender(event, window?.webContents ?? null);

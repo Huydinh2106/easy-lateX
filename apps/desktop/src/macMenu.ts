@@ -1,7 +1,7 @@
 import type { LatexEngine } from "@easy-latex/shared-types";
 
 export type MacMenuCommand =
-  | "newProject" | "openProject" | "projects" | "save" | "compile"
+  | "newProject" | "openProject" | "projects" | "save" | "compile" | "toggleAutoCompile"
   | "undo" | "redo" | "selectAll"
   | LatexEngine | "pdf" | "ai" | "toggleProblems";
 
@@ -12,7 +12,8 @@ export type MacMenuState =
     canLeave: boolean;
     canSave: boolean;
     engine: LatexEngine;
-    compileLabel: "Compile" | "Cancel" | "Cancelling…";
+    autoCompile: boolean;
+    compileLabel: "Recompile" | "Cancel" | "Cancelling…";
     compileDisabled: boolean;
     problemsOpen: boolean;
   };

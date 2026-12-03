@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FileManager } from "../src/main/services/filesystem/FileManager";
 import { SyncTeXManager } from "../src/main/services/synctex/SyncTeXManager";
-import type { WorkspaceManager } from "../src/main/services/workspace/WorkspaceManager";
+import type { WorkspaceManager } from "../src/main/services/project/ProjectService";
 
 const sampleSyncTeX = `SyncTeX Version:1
 Input:1:/workspace/main.tex
@@ -157,5 +157,22 @@ Postamble:
     const end = await manager.forward({ pdfUrl: "pdf:para", file: "main.tex", line: 2, column: longLine.length - 5 });
     expect(start).toMatchObject({ available: true, page: 1, y: 192 });
     expect(end).toMatchObject({ available: true, page: 1, y: 232 });
+  });
+
+  it("maps native host workspace paths in SyncTeX files during forward and inverse search", async () => {
+    const canonicalTemp = await realpath(tempDir);
+    await writeFile(path.join(canonicalTemp, "main.tex"), "\\documentclass{article}\n\\begin{document}\nHello local TeX\n\\end{document}\n");
+    const nativeSyncTeX = sampleSyncTeX
+      .replace("/workspace/main.tex", `${canonicalTemp}/./main.tex`)
+      .replace("/workspace/sub/chapter.tex", `${canonicalTemp}/./sub/chapter.tex`);
+    const source = path.join(canonicalTemp, "main.synctex.gz");
+    await writeFile(source, gzipSync(nativeSyncTeX));
+
+    const manager = new SyncTeXManager();
+    await manager.registerArtifact("pdf:native", source, canonicalTemp);
+    const forward = await manager.forward({ pdfUrl: "pdf:native", file: "main.tex", line: 5 });
+    expect(forward).toMatchObject({ available: true, page: 1, x: 100, y: 190 });
+    const inverse = await manager.inverse({ pdfUrl: "pdf:native", page: 1, x: 120, y: 195 });
+    expect(inverse).toMatchObject({ available: true, file: "main.tex", line: 5 });
   });
 });

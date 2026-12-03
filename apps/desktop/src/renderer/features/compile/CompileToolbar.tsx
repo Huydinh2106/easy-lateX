@@ -35,12 +35,13 @@ export function CompileToolbar(props: CompileToolbarProps) {
   const canSave = Boolean(props.onSave) && !props.disabled;
   const { label: compileLabel, disabled: compileDisabled } = compileAction;
   const { engine, problemsOpen } = props;
+  const { autoCompile } = props.compile;
 
   useEffect(() => {
     if (!macMenu) return;
-    void macMenu.update({ screen: "editor", canLeave, canSave, engine, compileLabel, compileDisabled, problemsOpen })
+    void macMenu.update({ screen: "editor", canLeave, canSave, engine, autoCompile, compileLabel, compileDisabled, problemsOpen })
       .catch(error => console.error("Could not update the macOS menu", error));
-  }, [macMenu, canLeave, canSave, engine, compileLabel, compileDisabled, problemsOpen]);
+  }, [macMenu, canLeave, canSave, engine, autoCompile, compileLabel, compileDisabled, problemsOpen]);
 
   useEffect(() => macMenu?.onCommand(command => {
     if (command === "undo" || command === "redo" || command === "selectAll") {
@@ -68,6 +69,9 @@ export function CompileToolbar(props: CompileToolbarProps) {
         break;
       case "compile":
         if (!compileDisabled) compileAction.run();
+        break;
+      case "toggleAutoCompile":
+        props.compile.onSetAutoCompile(!props.compile.autoCompile);
         break;
       case "pdflatex":
       case "xelatex":
@@ -104,7 +108,8 @@ export function CompileToolbar(props: CompileToolbarProps) {
           <WorkspaceMenus menus={[
             { label: "File", actions: [
               { label: "Save", disabled: !props.onSave || Boolean(props.disabled), run: () => props.onSave?.() },
-              ...(!props.previewOpen || props.previewMode !== "pdf" ? [compileAction] : [])
+              ...(!props.previewOpen || props.previewMode !== "pdf" ? [compileAction] : []),
+              { label: "Auto Compile", role: "menuitemcheckbox", checked: props.compile.autoCompile, run: () => props.compile.onSetAutoCompile(!props.compile.autoCompile) }
             ] },
             { label: "Edit", actions: [
               { label: "Undo", disabled: !canEdit, run: () => props.editor?.ref.current?.runCommand("undo") },

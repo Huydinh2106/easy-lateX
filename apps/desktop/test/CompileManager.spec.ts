@@ -9,7 +9,7 @@ import type { CompilerBackend, CompilerRequest } from '../src/main/services/comp
 import { FileManager } from '../src/main/services/filesystem/FileManager';
 import type { SettingsManager } from '../src/main/services/settings/SettingsManager';
 import { SyncTeXManager } from '../src/main/services/synctex/SyncTeXManager';
-import type { WorkspaceManager } from '../src/main/services/workspace/WorkspaceManager';
+import type { WorkspaceManager } from '../src/main/services/project/ProjectService';
 
 const mapping = (page: number) => `SyncTeX Version:1\nInput:1:/workspace/main.tex\nOutput:pdf\nMagnification:1000\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n{${page}\nh1,5:6578176,13156352:6578176,657817,131563\n}\nPostamble:\n`;
 
@@ -63,5 +63,40 @@ describe('Preview PDF and SyncTeX identity', () => {
     const next = await compiler.build(); expect(next.pdfUrl).toBeDefined();
     expect((await synctex.forward({pdfUrl: next.pdfUrl!, file: 'main.tex', line: 5})).available).toBe(false);
     expect((await synctex.forward({pdfUrl: first.pdfUrl!, file: 'main.tex', line: 5})).page).toBe(1);
+  });
+
+  it('keeps the previous PDF and emits offlineRequired when a build needs offline downloads', async () => {
+    const first = await compiler.build();
+    expect(first.pdfUrl).toBeDefined();
+
+    build.mockImplementationOnce(async (request: CompilerRequest) => {
+      await mkdir(request.outputDirectory, {recursive: true});
+      const pdfPath = path.join(request.outputDirectory, 'main.pdf');
+      await writeFile(pdfPath, 'partial broken pdf');
+      return {
+        success: false,
+        cancelled: false,
+        exitCode: 1,
+        duration: 5,
+        log: 'offline',
+        pdfPath,
+        offlineRequired: true,
+        missingPackages: ['vntex'],
+        errors: [{severity: 'error', message: 'Internet connection required to download missing LaTeX package(s): vntex.'}],
+        warnings: []
+      };
+    });
+
+    const events: Array<{ phase: string; offlineRequired?: boolean; missingPackages?: string[] }> = [];
+    compiler.subscribe((ev) => events.push(ev));
+
+    const offline = await compiler.build();
+    expect(offline.success).toBe(false);
+    expect(offline.offlineRequired).toBe(true);
+    expect(offline.missingPackages).toEqual(['vntex']);
+    // Must not register or overwrite preview with a broken PDF when offlineRequired is true.
+    expect(offline.pdfUrl).toBeUndefined();
+    expect(await readFile(artifacts.resolve(first.pdfUrl!)!, 'utf8')).toBe('PDF build 1');
+    expect(events.at(-1)).toMatchObject({ phase: 'failed', offlineRequired: true, missingPackages: ['vntex'] });
   });
 });

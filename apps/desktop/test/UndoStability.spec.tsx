@@ -1174,7 +1174,7 @@ B & 2 \\
       },
       settings: {
         all: vi.fn().mockResolvedValue({
-          compilerEngine: 'pdflatex', projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '',
+          compilerEngine: 'pdflatex', autoCompile: false, projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '',
         }),
         set: vi.fn(),
       },
@@ -1319,7 +1319,7 @@ B & 2 \\
       },
       settings: {
         all: vi.fn().mockResolvedValue({
-          compilerEngine: 'pdflatex', projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '',
+          compilerEngine: 'pdflatex', autoCompile: false, projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '',
         }),
         set: vi.fn(),
       },
@@ -1410,7 +1410,7 @@ B & 2 \\
         create: vi.fn(), createDirectory: vi.fn(), move: vi.fn(), remove: vi.fn(),
         importFiles: vi.fn(), importFolder: vi.fn(), importDropped: vi.fn(), pathForDroppedFile: vi.fn(() => ''),
       },
-      settings: { all: vi.fn().mockResolvedValue({ compilerEngine: 'pdflatex', projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '' }), set: vi.fn() },
+      settings: { all: vi.fn().mockResolvedValue({ compilerEngine: 'pdflatex', autoCompile: false, projectsDirectory: '/', explorerWidth: 232, pdfWidth: 520, problemsHeight: 220, recentProjects: [], collaborationApiUrl: '' }), set: vi.fn() },
       git: { status: vi.fn().mockResolvedValue({ available: true, isRepository: false }) },
       compiler: { build: vi.fn(), cancel: vi.fn().mockResolvedValue(true), onEvent: vi.fn(() => () => {}) },
       synctex: { forward: vi.fn(), inverse: vi.fn() },

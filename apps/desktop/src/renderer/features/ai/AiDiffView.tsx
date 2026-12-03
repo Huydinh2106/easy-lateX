@@ -6,10 +6,10 @@ interface Props {
 }
 
 const KIND_LABELS: Record<AiFileDiff["kind"], string> = {
-  created: "Tạo mới",
-  modified: "Chỉnh sửa",
-  deleted: "Xóa",
-  renamed: "Đổi tên"
+  created: "Created",
+  modified: "Modified",
+  deleted: "Deleted",
+  renamed: "Renamed"
 };
 
 export function AiDiffView({ diff, onOpenFile }: Props) {
@@ -26,7 +26,7 @@ export function AiDiffView({ diff, onOpenFile }: Props) {
               type="button"
               className="ai-diff-path-link"
               onClick={() => onOpenFile?.(diff.path, firstLine)}
-              title={`Mở ${diff.path}`}
+              title={`Open ${diff.path}`}
             >
               {diff.oldPath ? `${diff.oldPath} → ${diff.path}` : diff.path}
             </button>
@@ -70,11 +70,11 @@ export function AiDiffView({ diff, onOpenFile }: Props) {
             </div>
           ))}
           {diff.truncated ? (
-            <div className="ai-diff-truncated">Một phần diff dài đã được rút gọn để giữ khung chat gọn gàng.</div>
+            <div className="ai-diff-truncated">Long diff truncated to keep chat compact.</div>
           ) : null}
         </div>
       ) : (
-        <div className="ai-diff-empty">Không có thay đổi nội dung văn bản.</div>
+        <div className="ai-diff-empty">No text changes.</div>
       )}
     </div>
   );

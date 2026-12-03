@@ -1,5 +1,5 @@
-import { renderMath } from './mathPreview';
-import { endsWithActiveComment, escapeLatex, parseInline, type InlineNode, type VisualGraphic } from '@easy-latex/latex';
+import { isDisplayMathSource, renderMath } from './mathPreview';
+import { endsWithActiveComment, escapeLatex, parseInline, type ExamPreambleInfo, type InlineNode, type VisualGraphic } from '@easy-latex/latex';
 import { visualGraphicWidth, type VisualMediaContext } from './visualMedia';
 
 const graphics = new WeakMap<HTMLElement, VisualGraphic>();
@@ -9,7 +9,7 @@ function markCommand(node: HTMLElement) {
   if (node.dataset.visualFont) return node.dataset.visualFont;
   if (node.matches('strong, b')) return 'textbf';
   if (node.matches('em, i')) return node.dataset.command === 'emph' ? 'emph' : 'textit';
-  return node.matches('u') ? 'underline' : null;
+  return node.matches('u') ? (node.dataset.command === 'uline' ? 'uline' : 'underline') : null;
 }
 
 function originalText(node: HTMLElement): string | undefined {
@@ -47,11 +47,59 @@ function createFontText() {
   return field;
 }
 
+function applyWrapperStyle(element: HTMLElement, node: InlineNode) {
+  if (node.color) element.style.color = node.color;
+  if (node.background) element.style.backgroundColor = node.background;
+  if (node.style === 'bold') element.style.fontWeight = '700';
+  if (node.style === 'italic') element.style.fontStyle = 'italic';
+  if (node.style === 'mono') element.style.fontFamily = 'var(--font-mono)';
+  if (node.style === 'smallcaps') element.style.fontVariant = 'small-caps';
+  if (node.style === 'strikethrough') element.style.textDecoration = 'line-through';
+  if (node.style === 'superscript') element.classList.add('visual-inline-sup');
+  if (node.style === 'subscript') element.classList.add('visual-inline-sub');
+  if (node.box === 'frame') element.classList.add('visual-inline-frame');
+  if (node.box === 'center') element.classList.add('visual-inline-center');
+  if (node.box === 'left') element.classList.add('visual-inline-left');
+  if (node.box === 'right') element.classList.add('visual-inline-right');
+  if (node.command === 'MakeUppercase') element.style.textTransform = 'uppercase';
+  if (node.command === 'MakeLowercase') element.style.textTransform = 'lowercase';
+}
+
+function hasEditableTextDescendant(nodes: InlineNode[]): boolean {
+  for (const node of nodes) {
+    if (node.kind === 'text' && node.text?.trim()) return true;
+    if (node.kind === 'bold' || node.kind === 'italic' || node.kind === 'underline') return true;
+    if (node.children && hasEditableTextDescendant(node.children)) return true;
+  }
+  return false;
+}
+
+function isHiddenInlineNode(node: InlineNode): boolean {
+  return Boolean(node.spacing || node.setting || node.text === 'Comment' || node.text === 'Label' || node.text === 'LaTeX');
+}
+
+function nextVisibleNode(nodes: InlineNode[], fromIndex: number): InlineNode | undefined {
+  for (let i = fromIndex; i < nodes.length; i++) {
+    const candidate = nodes[i]!;
+    if (candidate.kind === 'text' && !candidate.text?.trim()) continue;
+    if (candidate.kind === 'opaque' && isHiddenInlineNode(candidate)) continue;
+    return candidate;
+  }
+  return undefined;
+}
+
+export interface RenderInlineOptions {
+  fontText?: boolean;
+  mathMacros?: Readonly<Record<string, string>>;
+  preamble?: ExamPreambleInfo;
+}
+
 /** Build DOM without interpreting document text as HTML. */
-export function renderInline(host: HTMLElement, source: string, {fontText = false} = {}) {
+export function renderInline(host: HTMLElement, source: string, {fontText = false, mathMacros, preamble}: RenderInlineOptions = {}) {
   const render = (nodes: InlineNode[], parent: HTMLElement, trackSource = true, insideFont = false) => {
     let textRun: HTMLElement | undefined;
-    for (const node of nodes) {
+    for (let nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
+      const node = nodes[nodeIndex]!;
       const element = document.createElement(node.text === 'Line break' ? 'br' : node.kind === 'bold' ? 'strong' : node.kind === 'italic' ? 'em' : node.kind === 'underline' ? 'u' : 'span');
       if (node.kind === 'text') {
         element.dataset.original = node.source;
@@ -64,25 +112,72 @@ export function renderInline(host: HTMLElement, source: string, {fontText = fals
         }
       }
       textRun = undefined;
-      if (fontText && trackSource && node.kind === 'opaque' && node.command && node.children) {
+      if (fontText && trackSource && node.kind === 'opaque' && (node.command || node.prefix) && node.children && hasEditableTextDescendant(node.children)) {
         element.setAttribute('contenteditable', 'false');
-        element.dataset.visualFont = node.command;
+        element.dataset.visualFont = node.command ?? 'group';
+        if (node.prefix !== undefined) {
+          element.dataset.visualPrefix = node.prefix;
+          element.dataset.visualSuffix = node.suffix ?? '}';
+        }
+        applyWrapperStyle(element, node);
         render(node.children, element, true, true);
       } else if (node.kind === 'opaque') {
         element.contentEditable = 'false';
         if (trackSource) element.dataset.latex = node.source;
-        if (node.spacing || node.text === 'Comment' || node.text === 'Label') {
+        if (isHiddenInlineNode(node)) {
           element.hidden = true;
           parent.append(element);
           continue;
         }
-        element.title = `${node.text ?? 'LaTeX'} · preserved in source`;
-        if (insideFont && node.text === 'Line break' && (!parent.lastChild || parent.lastChild.nodeName === 'BR')) {
-          parent.append(createFontText());
+        if (node.text === 'Line break') {
+          if (node.command === 'par') {
+            const upcoming = nextVisibleNode(nodes, nodeIndex + 1);
+            if (!upcoming || upcoming.box === 'center' || upcoming.box === 'left' || upcoming.box === 'right') {
+              element.className = 'visual-br-collapsed';
+            }
+          }
+          if (insideFont && (!parent.lastChild || parent.lastChild.nodeName === 'BR')) {
+            parent.append(createFontText());
+          }
+          parent.append(element);
+          continue;
         }
-        if (node.children) render(node.children, element, false);
-        else if (node.text === 'Equation' && renderMath(element, node.source)) element.className = 'visual-inline-math';
-        else if (node.text !== 'Line break') {
+        if (node.visual === 'dotfill') {
+          element.className = 'visual-inline-dotfill';
+          element.setAttribute('aria-label', 'Dotted line');
+          element.title = 'Dotted leader (\\dotfill)';
+          parent.append(element);
+          continue;
+        }
+        if (node.visual === 'rule') {
+          element.className = node.width ? 'visual-inline-rule' : 'visual-inline-rule visual-inline-rule-fill';
+          if (node.width) element.style.width = node.width;
+          element.setAttribute('aria-label', 'Horizontal rule');
+          element.title = 'Horizontal rule';
+          parent.append(element);
+          continue;
+        }
+        if (node.visual === 'macro-text') {
+          element.className = 'visual-inline-macro-text';
+          applyWrapperStyle(element, node);
+          element.textContent = node.text ?? '';
+          element.title = `${node.source} · preserved in source`;
+          parent.append(element);
+          continue;
+        }
+        element.title = `${node.text ?? 'LaTeX'} · preserved in source`;
+        if (node.children) {
+          applyWrapperStyle(element, node);
+          render(node.children, element, false);
+        } else if (node.text === 'Equation') {
+          const display = isDisplayMathSource(node.source);
+          if (renderMath(element, node.source, display, mathMacros)) {
+            element.className = display ? 'visual-inline-math visual-inline-display-math' : 'visual-inline-math';
+          } else {
+            element.className = 'visual-inline-token';
+            element.textContent = 'Equation';
+          }
+        } else {
           element.className = 'visual-inline-token';
           element.textContent = node.text ?? 'LaTeX';
           if (node.graphic) {
@@ -99,7 +194,7 @@ export function renderInline(host: HTMLElement, source: string, {fontText = fals
     if (insideFont && (!parent.lastChild || parent.lastChild.nodeName === 'BR')) parent.append(createFontText());
   };
   host.replaceChildren();
-  render(parseInline(source), host);
+  render(parseInline(source, 0, preamble ? {preamble} : undefined), host);
 }
 
 export function showInlineGraphics(host: HTMLElement, context: VisualMediaContext, sourcePath: string): () => void {
@@ -140,6 +235,10 @@ function serializeNode(node: Node): string {
   const original = originalText(node) ?? editedFontTextParts(node)?.join('');
   if (original !== undefined) return original;
   const content = serializeInline(node);
+  if (node.dataset.visualPrefix !== undefined) {
+    const safe = endsWithActiveComment(content) ? `${content}\n` : content;
+    return `${node.dataset.visualPrefix}${safe}${node.dataset.visualSuffix ?? '}'}`;
+  }
   const command = markCommand(node);
   if (command) {
     const safe = endsWithActiveComment(content) ? `${content}\n` : content;
@@ -184,8 +283,12 @@ export function inlineSourceOffset(host: HTMLElement, container: Node, offset: n
     : [...node.childNodes].slice(0, offset).map(serializeNode).join('').length;
   while (node !== host) {
     if (node instanceof HTMLElement) {
-      const mark = markCommand(node);
-      local += mark ? mark.length + 2 : Number(node.matches('div, p'));
+      if (node.dataset.visualPrefix !== undefined) {
+        local += node.dataset.visualPrefix.length;
+      } else {
+        const mark = markCommand(node);
+        local += mark ? mark.length + 2 : Number(node.matches('div, p'));
+      }
     }
     for (let previous = node.previousSibling; previous; previous = previous.previousSibling) local += serializeNode(previous).length;
     if (!node.parentNode) return null;

@@ -61,4 +61,14 @@ describe('visual LaTeX table layout', () => {
     expect(table.rows[0]!.cells[1]!.editable).toBe(true);
     expect(source.slice(table.rows[0]!.cells[0]!.from, table.rows[0]!.cells[0]!.to)).toBe('50\\% [0, 1)');
   });
+
+  it('expands *{N}{spec} repeated column specs commonly used in math exam tables', () => {
+    const source = '\\begin{center}\n\\begin{tabular}{|c|*{4}{c|}}\n\\hline\nNhóm & A & B & C & D \\\\\n\\hline\n\\end{tabular}\n\\end{center}';
+    const table = parseVisualTable(source)!;
+    expect(table).not.toBeNull();
+    expect(table.centered).toBe(true);
+    expect(table.columns).toHaveLength(5);
+    expect(table.columns.map(c => c.align)).toEqual(['center', 'center', 'center', 'center', 'center']);
+    expect(table.rows[0]!.cells[4]!.lineAfter).toBe(true);
+  });
 });

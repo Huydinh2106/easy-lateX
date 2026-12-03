@@ -4,22 +4,28 @@ import type {
   CompileEvent,
   CompileResult,
   Diagnostic,
+  EditorSyncSnapshot,
   FileContent,
   FileEntry,
+  ImageFileContent,
   LatexEngine,
   OpenProjectResult,
   RecentProject,
   SyncTeXInverseInput
 } from "@easy-latex/shared-types";
+import { EDITABLE_FILE_PATTERN, isImageFilePath } from "../../shared/constants/files";
 import type { SaveState } from "../components/SaveStatus";
 import { preserveLastPdf } from "../features/compile/preserveCompileResult";
 import type { PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { renderPdfCover } from "../features/pdf/renderPdfCover";
 import { usePreviewPanel } from "./usePreviewPanel";
 
+export const AUTO_COMPILE_DELAY_MS = 1200;
+
 const idleCompileEvent: CompileEvent = { phase: "idle", message: "Ready to compile" };
 const defaultSettings: AppSettings = {
   compilerEngine: "pdflatex",
+  autoCompile: false,
   projectsDirectory: "",
   explorerWidth: 232,
   pdfWidth: 520,
@@ -27,8 +33,6 @@ const defaultSettings: AppSettings = {
   recentProjects: [],
   collaborationApiUrl: ''
 };
-
-const EDITABLE_FILE_PATTERN = /\.(?:tex|bib|sty|cls|bst|ltx|md|txt)$/i;
 
 function readableError(caught: unknown, fallback: string): string {
   if (!(caught instanceof Error)) return fallback;
@@ -51,13 +55,32 @@ export interface JumpTarget {
   nonce: number;
 }
 
+export interface FileConflictState {
+  path: string;
+  diskContent: string;
+  diskModifiedAt: number;
+  diskSize: number;
+  editorContent: string;
+}
+
+export interface EditorMetaSyncInput {
+  cursorLine?: number | undefined;
+  cursorColumn?: number | undefined;
+  selection?: EditorSyncSnapshot["selection"] | null | undefined;
+  pdfCurrentPage?: number | undefined;
+  pdfPageCount?: number | undefined;
+}
+
 export function useWorkspaceController() {
   const [projectResult, setProjectResult] = useState<OpenProjectResult | null>(null);
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [activeFile, setActiveFile] = useState<FileContent | null>(null);
+  const [activeImage, setActiveImage] = useState<ImageFileContent | null>(null);
   const [content, setContent] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [fileConflict, setFileConflict] = useState<FileConflictState | null>(null);
+  const [editorMeta, setEditorMeta] = useState<EditorMetaSyncInput>({});
   const [compileEvent, setCompileEvent] = useState<CompileEvent>(idleCompileEvent);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings);
@@ -68,7 +91,16 @@ export function useWorkspaceController() {
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
   const [pdfJumpTarget, setPdfJumpTarget] = useState<PdfViewerJumpTarget | null>(null);
 
+  const projectResultRef = useRef<OpenProjectResult | null>(null);
+  const fileConflictRef = useRef<FileConflictState | null>(null);
+  const pdfStaleRef = useRef(false);
+  const compilerEngineRef = useRef<LatexEngine>(defaultSettings.compilerEngine);
+  const autoCompileRef = useRef(false);
+  const autoCompileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingAutoCompileRef = useRef(false);
+  const compileRef = useRef<(options?: { automatic?: boolean }) => Promise<void>>(() => Promise.resolve());
   const activeFileRef = useRef<FileContent | null>(null);
+  const activeImageRef = useRef<ImageFileContent | null>(null);
   const contentRef = useRef("");
   const dirtyRef = useRef(false);
   const savingRef = useRef<{ path: string; content: string } | null>(null);
@@ -83,8 +115,54 @@ export function useWorkspaceController() {
   const compileResultRef = useRef<CompileResult | null>(null);
   const activeCompilation = useRef<{ project: number; build: number } | null>(null);
   const pendingCoverSave = useRef<Promise<void> | null>(null);
+  projectResultRef.current = projectResult;
+  fileConflictRef.current = fileConflict;
+  pdfStaleRef.current = pdfStale;
+  compilerEngineRef.current = settings.compilerEngine;
+  autoCompileRef.current = Boolean(settings.autoCompile);
   activeFileRef.current = activeFile;
+  activeImageRef.current = activeImage;
   contentRef.current = content;
+
+  const clearAutoCompileTimer = useCallback((): void => {
+    if (autoCompileTimerRef.current !== null) {
+      clearTimeout(autoCompileTimerRef.current);
+      autoCompileTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoCompile = useCallback((delayMs = AUTO_COMPILE_DELAY_MS): void => {
+    if (!autoCompileRef.current) return;
+    if (!projectResultRef.current?.project.rootDocument) return;
+    if (fileConflictRef.current) return;
+    if (activeCompilation.current) {
+      pendingAutoCompileRef.current = true;
+      return;
+    }
+    clearAutoCompileTimer();
+    const generation = projectGeneration.current;
+    autoCompileTimerRef.current = setTimeout(() => {
+      autoCompileTimerRef.current = null;
+      if (!autoCompileRef.current) return;
+      if (generation !== projectGeneration.current) return;
+      if (!projectResultRef.current?.project.rootDocument) return;
+      if (fileConflictRef.current) return;
+      if (activeCompilation.current) {
+        pendingAutoCompileRef.current = true;
+        return;
+      }
+      void compileRef.current({ automatic: true });
+    }, delayMs);
+  }, [clearAutoCompileTimer]);
+
+  useEffect(() => () => clearAutoCompileTimer(), [clearAutoCompileTimer]);
+
+  useEffect(() => {
+    if (!settings.autoCompile) {
+      clearAutoCompileTimer();
+      pendingAutoCompileRef.current = false;
+    }
+  }, [clearAutoCompileTimer, settings.autoCompile]);
 
   const setProjectCoverUrl = useCallback((workspacePath: string, coverUrl: string): void => {
     setRecentProjects((previous) => previous.map((project) => (
@@ -136,19 +214,45 @@ export function useWorkspaceController() {
     const sequence = ++loadingSequence.current;
     const loaded = await window.desktop.file.read(filePath);
     if (sequence !== loadingSequence.current) return loaded;
+    setActiveImage(null);
+    activeImageRef.current = null;
     setActiveFile(loaded);
     activeFileRef.current = loaded;
     setContent(loaded.content);
     contentRef.current = loaded.content;
     dirtyRef.current = false;
+    setFileConflict(null);
     setSaveState("saved");
     setError(null);
     return loaded;
   }, []);
 
-  const save = useCallback((): Promise<boolean> => {
+  const loadImage = useCallback(async (filePath: string): Promise<ImageFileContent> => {
+    const sequence = ++loadingSequence.current;
+    const loaded = await window.desktop.file.readImage(filePath);
+    if (sequence !== loadingSequence.current) return loaded;
+    setActiveFile(null);
+    activeFileRef.current = null;
+    setContent("");
+    contentRef.current = "";
+    dirtyRef.current = false;
+    setFileConflict(null);
+    setSaveState("saved");
+    setActiveImage(loaded);
+    activeImageRef.current = loaded;
+    setError(null);
+    return loaded;
+  }, []);
+
+  const save = useCallback((options?: { triggerAutoCompile?: boolean }): Promise<boolean> => {
+    const shouldTriggerAutoCompile = Boolean(options?.triggerAutoCompile);
     const pending = inFlightSaveRef.current;
-    if (!pending && (!activeFileRef.current || !dirtyRef.current)) return Promise.resolve(true);
+    if (!pending && (!activeFileRef.current || !dirtyRef.current)) {
+      if (shouldTriggerAutoCompile && autoCompileRef.current && (pdfStaleRef.current || !compileResultRef.current?.pdfUrl)) {
+        scheduleAutoCompile(0);
+      }
+      return Promise.resolve(true);
+    }
     const generation = projectGeneration.current;
     const loadSeq = loadingSequence.current;
     const queuedPath = activeFileRef.current?.path;
@@ -161,7 +265,12 @@ export function useWorkspaceController() {
       if (generation !== projectGeneration.current || loadSeq !== loadingSequence.current) return false;
       const file = activeFileRef.current;
       if (!file || (queuedPath && file.path !== queuedPath)) return false;
-      if (!dirtyRef.current) return true;
+      if (!dirtyRef.current) {
+        if (shouldTriggerAutoCompile && autoCompileRef.current && (pdfStaleRef.current || !compileResultRef.current?.pdfUrl)) {
+          scheduleAutoCompile(0);
+        }
+        return true;
+      }
       const savedContent = contentRef.current;
       savingRef.current = { path: file.path, content: savedContent };
       setSaveState("saving");
@@ -180,6 +289,9 @@ export function useWorkspaceController() {
           }
         }
         await refreshFiles();
+        if (shouldTriggerAutoCompile && autoCompileRef.current) {
+          scheduleAutoCompile(0);
+        }
         return true;
       } catch (caught) {
         const message = readableError(caught, "Could not save the file");
@@ -198,37 +310,50 @@ export function useWorkspaceController() {
     });
     inFlightSaveRef.current = current;
     return current;
-  }, [refreshFiles]);
+  }, [refreshFiles, scheduleAutoCompile]);
 
   const openFile = useCallback(async (filePath: string): Promise<boolean> => {
-    if (filePath === activeFileRef.current?.path) return true;
+    if (filePath === activeFileRef.current?.path || filePath === activeImageRef.current?.path) return true;
     if (dirtyRef.current && !await save()) return false;
     try {
-      await loadFile(filePath);
+      if (isImageFilePath(filePath)) await loadImage(filePath);
+      else await loadFile(filePath);
       return true;
     } catch (caught) {
       setError(readableError(caught, "Could not open the file"));
       return false;
     }
-  }, [loadFile, save]);
+  }, [loadFile, loadImage, save]);
 
   const hydrateProject = useCallback(async (result: OpenProjectResult): Promise<void> => {
+    clearAutoCompileTimer();
+    pendingAutoCompileRef.current = false;
     const generation = ++projectGeneration.current;
     buildSequence.current++;
     activeCompilation.current = null;
     loadingSequence.current++;
+    activeImageRef.current = null;
+    setActiveImage(null);
     resetPreview();
+    projectResultRef.current = result;
     setProjectResult(result);
     setPreviewMode("ai");
     const tree = await refreshFiles();
     if (generation !== projectGeneration.current) return;
     const first = tree.find((entry) => entry.kind === "file" && entry.path === result.project.rootDocument)
       ?? tree.find((entry) => entry.kind === "file" && entry.path.toLowerCase().endsWith(".tex"))
-      ?? tree.find((entry) => entry.kind === "file");
-    if (first) await loadFile(first.path);
-    else {
+      ?? tree.find((entry) => entry.kind === "file" && EDITABLE_FILE_PATTERN.test(entry.path))
+      ?? tree.find((entry) => entry.kind === "file" && isImageFilePath(entry.path));
+    if (first) {
+      if (isImageFilePath(first.path)) await loadImage(first.path);
+      else await loadFile(first.path);
+    } else {
       setActiveFile(null);
+      activeFileRef.current = null;
+      setActiveImage(null);
+      activeImageRef.current = null;
       setContent("");
+      contentRef.current = "";
     }
     if (generation !== projectGeneration.current) return;
     setCompileEvent(idleCompileEvent);
@@ -241,17 +366,23 @@ export function useWorkspaceController() {
       refreshRecentProjects()
     ]);
     if (generation !== projectGeneration.current) return;
+    compilerEngineRef.current = loadedSettings.compilerEngine;
+    autoCompileRef.current = Boolean(loadedSettings.autoCompile);
     setSettings(loadedSettings);
     if (cachedBuild?.pdfUrl) {
       compileResultRef.current = cachedBuild;
       setCompileResult(cachedBuild);
       setPdfStale(cachedBuild.stale);
+      pdfStaleRef.current = cachedBuild.stale;
       setPdfOpen(true);
       if (!cachedBuild.hasCover) {
         captureProjectCover(result.project.workspacePath, cachedBuild.pdfUrl, cachedBuild.compiledAt);
       }
     }
-  }, [captureProjectCover, loadFile, refreshFiles, refreshRecentProjects, resetPreview, setPdfOpen, setPreviewMode]);
+    if (loadedSettings.autoCompile && result.project.rootDocument && (!cachedBuild?.pdfUrl || cachedBuild.stale)) {
+      scheduleAutoCompile(0);
+    }
+  }, [captureProjectCover, clearAutoCompileTimer, loadFile, loadImage, refreshFiles, refreshRecentProjects, resetPreview, scheduleAutoCompile, setPdfOpen, setPreviewMode]);
 
   const openProject = useCallback(async (): Promise<void> => {
     if (dirtyRef.current && !await save()) return;
@@ -306,6 +437,8 @@ export function useWorkspaceController() {
     const previousGeneration = projectGeneration.current;
     if (dirtyRef.current && !await save()) return;
     if (previousGeneration !== projectGeneration.current) return;
+    clearAutoCompileTimer();
+    pendingAutoCompileRef.current = false;
     const generation = ++projectGeneration.current;
     buildSequence.current++;
     activeCompilation.current = null;
@@ -315,12 +448,15 @@ export function useWorkspaceController() {
     if (generation !== projectGeneration.current) return;
     loadingSequence.current += 1;
     activeFileRef.current = null;
+    activeImageRef.current = null;
     contentRef.current = "";
     dirtyRef.current = false;
     setProjectResult(null);
     setFiles([]);
     setActiveFile(null);
+    setActiveImage(null);
     setContent("");
+    setFileConflict(null);
     setCompileEvent(idleCompileEvent);
     setPdfOpen(false);
     setProblemsOpen(false);
@@ -332,7 +468,7 @@ export function useWorkspaceController() {
       ]);
     }
     await refreshRecentProjects().catch((caught: unknown) => setError(readableError(caught, "Could not refresh recent projects")));
-  }, [compileEvent.phase, refreshRecentProjects, save, resetPreview, setPdfOpen]);
+  }, [clearAutoCompileTimer, compileEvent.phase, refreshRecentProjects, save, resetPreview, setPdfOpen]);
 
   const forgetRecentProject = useCallback(async (workspacePath: string): Promise<void> => {
     try {
@@ -358,11 +494,106 @@ export function useWorkspaceController() {
     if (active?.project === projectGeneration.current && active.build === buildSequence.current) setCompileEvent(event);
   }), []);
 
+  useEffect(() => {
+    const onSettingsChanged = window.desktop.settings?.onChanged;
+    if (typeof onSettingsChanged !== "function") return undefined;
+    return onSettingsChanged((nextSettings) => {
+      compilerEngineRef.current = nextSettings.compilerEngine;
+      autoCompileRef.current = Boolean(nextSettings.autoCompile);
+      setSettings(nextSettings);
+    });
+  }, []);
+
   useEffect(() => window.desktop.file.onChanged((event) => {
     if (!projectResult) return;
     void refreshFiles().catch(() => undefined);
+
+    const changes = event.changes && event.changes.length > 0
+      ? event.changes
+      : [{ kind: event.kind, ...(event.path ? { path: event.path } : {}) }];
+
+    const touchedLatexSource = changes.some((item) =>
+      item.kind === "rescan" || (item.path ? EDITABLE_FILE_PATTERN.test(item.path) || isImageFilePath(item.path) : false)
+    );
+    if (touchedLatexSource && compileResultRef.current?.pdfUrl) {
+      setPdfStale(true);
+    }
+    const canAutoCompileExternal = touchedLatexSource && event.source !== "agent";
+
+    const currentImage = activeImageRef.current;
+    if (currentImage) {
+      const imageDeleted = changes.some((item) =>
+        (item.kind === "deleted" || item.kind === "dir-deleted") && item.path && isSameOrDescendant(currentImage.path, item.path)
+      );
+      if (imageDeleted) {
+        loadingSequence.current += 1;
+        activeImageRef.current = null;
+        setActiveImage(null);
+        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+        return;
+      }
+
+      const imageTouched = changes.some((item) =>
+        item.kind === "rescan" || !item.path || item.path === currentImage.path
+      );
+      if (!imageTouched) {
+        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+        return;
+      }
+
+      const generation = projectGeneration.current;
+      const openSequence = loadingSequence.current;
+      const sequence = ++watcherSequence.current;
+      const targetPath = currentImage.path;
+      void window.desktop.file.readImage(targetPath).then((loaded) => {
+        if (generation !== projectGeneration.current || openSequence !== loadingSequence.current || sequence !== watcherSequence.current) return;
+        const active = activeImageRef.current;
+        if (!active || active.path !== targetPath) return;
+        if (Math.abs(loaded.modifiedAt - active.modifiedAt) <= 0.5 && loaded.size === active.size && loaded.dataUrl === active.dataUrl) return;
+        setActiveImage(loaded);
+        activeImageRef.current = loaded;
+        setError(null);
+        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }).catch(() => undefined);
+      return;
+    }
+
     const current = activeFileRef.current;
-    if (!current || (event.path && event.path !== current.path)) return;
+    if (!current) {
+      if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      return;
+    }
+
+    const activeDeleted = changes.some((item) =>
+      (item.kind === "deleted" || item.kind === "dir-deleted") && item.path && isSameOrDescendant(current.path, item.path)
+    );
+    if (activeDeleted) {
+      if (dirtyRef.current) {
+        setSaveState("conflict");
+        setError("The active file was removed on disk. Your unsaved editor content was preserved.");
+      } else {
+        loadingSequence.current += 1;
+        activeFileRef.current = null;
+        contentRef.current = "";
+        dirtyRef.current = false;
+        setActiveFile(null);
+        setContent("");
+        fileConflictRef.current = null;
+        setFileConflict(null);
+        setSaveState("saved");
+        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }
+      return;
+    }
+
+    const activeTouched = changes.some((item) =>
+      item.kind === "rescan" || !item.path || item.path === current.path
+    );
+    if (!activeTouched) {
+      if (canAutoCompileExternal && !dirtyRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      return;
+    }
+
     const generation = projectGeneration.current;
     const openSequence = loadingSequence.current;
     const sequence = ++watcherSequence.current;
@@ -377,6 +608,15 @@ export function useWorkspaceController() {
       const agentMutatedAt = agentMutatedPathsRef.current.get(targetPath);
       const isRecentAgentMutation = agentMutatedAt !== undefined && Date.now() - agentMutatedAt < 3000;
       if (dirtyRef.current && !isRecentAgentMutation) {
+        const conflict: FileConflictState = {
+          path: targetPath,
+          diskContent: loaded.content,
+          diskModifiedAt: loaded.modifiedAt,
+          diskSize: loaded.size,
+          editorContent: contentRef.current
+        };
+        fileConflictRef.current = conflict;
+        setFileConflict(conflict);
         setSaveState("conflict");
         setError("The active file changed on disk. Your unsaved editor content was preserved.");
         return;
@@ -386,10 +626,147 @@ export function useWorkspaceController() {
       setContent(loaded.content);
       contentRef.current = loaded.content;
       dirtyRef.current = false;
+      fileConflictRef.current = null;
+      setFileConflict(null);
       setSaveState("saved");
       setError(null);
+      if (canAutoCompileExternal && !isRecentAgentMutation) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
     }).catch(() => undefined);
-  }), [projectResult, refreshFiles]);
+  }), [projectResult, refreshFiles, scheduleAutoCompile]);
+
+  const resolveFileConflict = useCallback((action: "keep-mine" | "reload-disk" | "merge"): void => {
+    const conflict = fileConflictRef.current;
+    if (!conflict) return;
+    const active = activeFileRef.current;
+    fileConflictRef.current = null;
+    setFileConflict(null);
+    if (!active || active.path !== conflict.path) return;
+
+    if (action === "reload-disk") {
+      const loaded: FileContent = {
+        path: conflict.path,
+        content: conflict.diskContent,
+        modifiedAt: conflict.diskModifiedAt,
+        size: conflict.diskSize
+      };
+      setActiveFile(loaded);
+      activeFileRef.current = loaded;
+      setContent(conflict.diskContent);
+      contentRef.current = conflict.diskContent;
+      dirtyRef.current = false;
+      setSaveState("saved");
+      setError(null);
+      scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      return;
+    }
+
+    if (action === "merge") {
+      const merged = [
+        "<<<<<<< Editor (unsaved)",
+        conflict.editorContent,
+        "=======",
+        conflict.diskContent,
+        ">>>>>>> Disk"
+      ].join("\n");
+      const updated: FileContent = { ...active, modifiedAt: conflict.diskModifiedAt };
+      setActiveFile(updated);
+      activeFileRef.current = updated;
+      setContent(merged);
+      contentRef.current = merged;
+      dirtyRef.current = true;
+      setSaveState("modified");
+      setError(null);
+      return;
+    }
+
+    // keep-mine: acknowledge latest disk mtime while preserving unsaved editor text.
+    const updated: FileContent = { ...active, modifiedAt: conflict.diskModifiedAt };
+    setActiveFile(updated);
+    activeFileRef.current = updated;
+    dirtyRef.current = true;
+    setSaveState("modified");
+    setError(null);
+    scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+  }, [scheduleAutoCompile]);
+
+  const syncEditorMeta = useCallback((patch: EditorMetaSyncInput): void => {
+    setEditorMeta((previous) => {
+      const nextCursorLine = patch.cursorLine !== undefined ? patch.cursorLine : previous.cursorLine;
+      const nextCursorColumn = patch.cursorColumn !== undefined ? patch.cursorColumn : previous.cursorColumn;
+      const nextSelection = patch.selection !== undefined ? patch.selection : previous.selection;
+      const nextPdfPage = patch.pdfCurrentPage !== undefined ? patch.pdfCurrentPage : previous.pdfCurrentPage;
+      const nextPdfCount = patch.pdfPageCount !== undefined ? patch.pdfPageCount : previous.pdfPageCount;
+      if (
+        nextCursorLine === previous.cursorLine &&
+        nextCursorColumn === previous.cursorColumn &&
+        nextSelection === previous.selection &&
+        nextPdfPage === previous.pdfCurrentPage &&
+        nextPdfCount === previous.pdfPageCount
+      ) {
+        return previous;
+      }
+      return {
+        cursorLine: nextCursorLine,
+        cursorColumn: nextCursorColumn,
+        selection: nextSelection,
+        pdfCurrentPage: nextPdfPage,
+        pdfPageCount: nextPdfCount
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const editorApi = window.desktop.editor;
+    if (!editorApi || typeof editorApi.syncState !== "function") return;
+    const timer = setTimeout(() => {
+      const activeDoc = activeFile
+        ? {
+            path: activeFile.path,
+            content,
+            dirty: dirtyRef.current,
+            modifiedAt: activeFile.modifiedAt,
+            ...(editorMeta.cursorLine !== undefined ? { cursorLine: editorMeta.cursorLine } : {}),
+            ...(editorMeta.cursorColumn !== undefined ? { cursorColumn: editorMeta.cursorColumn } : {})
+          }
+        : undefined;
+      const snapshot: EditorSyncSnapshot = {
+        ...(projectResult?.project.workspacePath ? { workspacePath: projectResult.project.workspacePath } : {}),
+        ...(activeDoc ? { activeDocument: activeDoc } : {}),
+        openDocuments: activeDoc ? [activeDoc] : [],
+        ...(editorMeta.selection ? { selection: editorMeta.selection } : {}),
+        pdf: {
+          ...(compileResult?.pdfUrl ? { pdfUrl: compileResult.pdfUrl } : {}),
+          currentPage: editorMeta.pdfCurrentPage ?? 1,
+          pageCount: editorMeta.pdfPageCount ?? 0
+        }
+      };
+      void editorApi.syncState(snapshot).catch(() => undefined);
+    }, 100);
+    return () => clearTimeout(timer);
+  }, [
+    projectResult?.project.workspacePath,
+    activeFile,
+    content,
+    saveState,
+    compileResult?.pdfUrl,
+    editorMeta
+  ]);
+
+  useEffect(() => {
+    const editorApi = window.desktop.editor;
+    if (!editorApi || typeof editorApi.onNavigatePdf !== "function") return undefined;
+    return editorApi.onNavigatePdf(({ page }) => {
+      if (!Number.isFinite(page) || page < 1) return;
+      setPdfOpen(true);
+      setPreviewMode("pdf");
+      setPdfJumpTarget({
+        page: Math.floor(page),
+        x: 0,
+        y: 0,
+        nonce: ++navigationSequence.current
+      });
+    });
+  }, [setPdfOpen, setPreviewMode]);
 
   useEffect(() => {
     const aiApi = window.desktop.ai;
@@ -416,8 +793,11 @@ export function useWorkspaceController() {
         }
 
         const current = activeFileRef.current;
+        const currentImage = activeImageRef.current;
         if (mutation.kind === "modified" || mutation.kind === "created") {
-          if (current && current.path === mutation.path) {
+          if (currentImage && currentImage.path === mutation.path) {
+            void loadImage(mutation.path).catch(() => undefined);
+          } else if (current && current.path === mutation.path) {
             if (typeof mutation.content === "string") {
               const updated: FileContent = {
                 path: current.path,
@@ -437,10 +817,23 @@ export function useWorkspaceController() {
             }
           }
         } else if (mutation.kind === "renamed" && mutation.oldPath) {
-          if (current && isSameOrDescendant(current.path, mutation.oldPath)) {
+          if (currentImage && isSameOrDescendant(currentImage.path, mutation.oldPath)) {
+            const nextPath = remapDescendantPath(currentImage.path, mutation.oldPath, mutation.path);
+            if (isImageFilePath(nextPath)) {
+              void loadImage(nextPath).catch(() => undefined);
+            } else if (EDITABLE_FILE_PATTERN.test(nextPath)) {
+              void loadFile(nextPath).catch(() => undefined);
+            } else {
+              loadingSequence.current += 1;
+              activeImageRef.current = null;
+              setActiveImage(null);
+            }
+          } else if (current && isSameOrDescendant(current.path, mutation.oldPath)) {
             const nextPath = remapDescendantPath(current.path, mutation.oldPath, mutation.path);
             if (EDITABLE_FILE_PATTERN.test(nextPath)) {
               void loadFile(nextPath).catch(() => undefined);
+            } else if (isImageFilePath(nextPath)) {
+              void loadImage(nextPath).catch(() => undefined);
             } else {
               loadingSequence.current += 1;
               activeFileRef.current = null;
@@ -452,7 +845,11 @@ export function useWorkspaceController() {
             }
           }
         } else if (mutation.kind === "deleted") {
-          if (current && isSameOrDescendant(current.path, mutation.path)) {
+          if (currentImage && isSameOrDescendant(currentImage.path, mutation.path)) {
+            loadingSequence.current += 1;
+            activeImageRef.current = null;
+            setActiveImage(null);
+          } else if (current && isSameOrDescendant(current.path, mutation.path)) {
             loadingSequence.current += 1;
             activeFileRef.current = null;
             contentRef.current = "";
@@ -481,13 +878,25 @@ export function useWorkspaceController() {
           phase: result.cancelled ? "cancelled" : result.success ? "success" : "failed",
           message: result.cancelled
             ? "Compilation cancelled"
-            : result.success
-              ? "PDF updated"
-              : result.pdfUrl
-                ? "PDF updated with errors"
-                : "Compilation failed",
+            : result.offlineRequired
+              ? "Internet connection required to download missing LaTeX packages"
+              : result.success
+                ? "PDF updated"
+                : result.pdfUrl
+                  ? "PDF updated with errors"
+                  : "Compilation failed",
+          ...(result.offlineRequired ? { offlineRequired: true } : {}),
+          ...(result.missingPackages && result.missingPackages.length > 0
+            ? { missingPackages: result.missingPackages }
+            : {}),
           elapsed: result.duration
         });
+        if (result.offlineRequired) {
+          setError(
+            result.errors[0]?.message ??
+              "Internet connection required to download missing LaTeX packages. Your latest PDF preview has been kept."
+          );
+        }
         if (result.pdfUrl && !result.cancelled) {
           captureProjectCover(projectResult.project.workspacePath, result.pdfUrl, result.compiledAt);
         }
@@ -509,7 +918,17 @@ export function useWorkspaceController() {
         }).catch(() => undefined);
 
         const current = activeFileRef.current;
-        if (current) {
+        const currentImage = activeImageRef.current;
+        if (currentImage) {
+          const activeWasRemoved = result.removedPaths.some((removed) => isSameOrDescendant(currentImage.path, removed));
+          if (activeWasRemoved) {
+            loadingSequence.current += 1;
+            activeImageRef.current = null;
+            setActiveImage(null);
+          } else if (result.restoredPaths.includes(currentImage.path)) {
+            void loadImage(currentImage.path).catch(() => undefined);
+          }
+        } else if (current) {
           const activeWasRemoved = result.removedPaths.some((removed) => isSameOrDescendant(current.path, removed));
           if (activeWasRemoved) {
             if (result.rootDocument && result.rootDocument !== current.path && EDITABLE_FILE_PATTERN.test(result.rootDocument)) {
@@ -538,7 +957,7 @@ export function useWorkspaceController() {
         }
       }
     });
-  }, [captureProjectCover, loadFile, projectResult, refreshFiles]);
+  }, [captureProjectCover, loadFile, loadImage, projectResult, refreshFiles]);
 
   const changeContent = useCallback((value: string): void => {
     setContent(value);
@@ -547,26 +966,44 @@ export function useWorkspaceController() {
     setSaveState("modified");
     setPdfStale(Boolean(compileResult?.pdfUrl));
     setError(null);
-  }, [compileResult?.pdfUrl]);
+    scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+  }, [compileResult?.pdfUrl, scheduleAutoCompile]);
 
-  const compile = useCallback(async (): Promise<void> => {
-    if (!projectResult?.project.rootDocument) {
-      setError("Right-click a .tex file in the project tree and select Set as Main Document before compiling.");
+  const compile = useCallback(async (options?: { automatic?: boolean }): Promise<void> => {
+    const automatic = Boolean(options?.automatic);
+    const activeProject = projectResultRef.current;
+    if (!activeProject?.project.rootDocument) {
+      if (!automatic) {
+        setError("Right-click a .tex file in the project tree and select Set as Main Document before compiling.");
+      }
       return;
     }
+    if (automatic && activeCompilation.current) {
+      pendingAutoCompileRef.current = true;
+      return;
+    }
+    clearAutoCompileTimer();
+    pendingAutoCompileRef.current = false;
     const generation = projectGeneration.current;
     const build = ++buildSequence.current;
     if (!await save() || generation !== projectGeneration.current || build !== buildSequence.current) return;
     const compilation = { project: generation, build };
     activeCompilation.current = compilation;
-    setPdfOpen(true);
-    setError(null);
+    if (!automatic) {
+      setPdfOpen(true);
+      setError(null);
+    }
+    let wasCancelled = false;
+    let buildThrew = false;
+    let ranBuild = false;
     try {
+      ranBuild = true;
       const result = await window.desktop.compiler.build({
-        engine: settings.compilerEngine,
-        rootDocument: projectResult.project.rootDocument
+        engine: compilerEngineRef.current,
+        rootDocument: activeProject.project.rootDocument
       });
       if (generation !== projectGeneration.current || build !== buildSequence.current) return;
+      wasCancelled = result.cancelled;
       const next = preserveLastPdf(compileResultRef.current, result);
       if (next.pdfUrl !== compileResultRef.current?.pdfUrl) {
         previewGeneration.current++;
@@ -575,23 +1012,70 @@ export function useWorkspaceController() {
       }
       compileResultRef.current = next;
       setCompileResult(next);
-      setPdfStale(Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current)));
-      setProblemsOpen(result.errors.length > 0 || result.warnings.length > 0);
-      if (result.pdfUrl) {
-        captureProjectCover(projectResult.project.workspacePath, result.pdfUrl, result.compiledAt);
+      setCompileEvent({
+        phase: result.cancelled ? "cancelled" : result.success ? "success" : "failed",
+        message: result.cancelled
+          ? "Compilation cancelled"
+          : result.offlineRequired
+            ? "Internet connection required to download missing LaTeX packages"
+            : result.success
+              ? "PDF updated"
+              : result.pdfUrl
+                ? "PDF updated with errors"
+                : "Compilation failed",
+        ...(result.offlineRequired ? { offlineRequired: true } : {}),
+        ...(result.missingPackages && result.missingPackages.length > 0
+          ? { missingPackages: result.missingPackages }
+          : {}),
+        elapsed: result.duration
+      });
+      const nextStale = Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current));
+      setPdfStale(nextStale);
+      pdfStaleRef.current = nextStale;
+      if (result.offlineRequired) {
+        setError(
+          result.errors[0]?.message ??
+            "Internet connection required to download missing LaTeX packages. Your latest PDF preview has been kept."
+        );
+      }
+      if (!automatic) {
+        setProblemsOpen(result.errors.length > 0 || result.warnings.length > 0);
+      }
+      if (result.pdfUrl && !result.cancelled) {
+        captureProjectCover(activeProject.project.workspacePath, result.pdfUrl, result.compiledAt);
       }
     } catch (caught) {
+      buildThrew = true;
       if (generation !== projectGeneration.current || build !== buildSequence.current) return;
       const message = readableError(caught, "Compilation could not start");
+      if (automatic && /already running/i.test(message)) {
+        return;
+      }
       setError(message);
       setCompileEvent({ phase: "failed", message });
-    } finally { if (activeCompilation.current === compilation) activeCompilation.current = null; }
-  }, [captureProjectCover, projectResult, save, setPdfOpen, settings.compilerEngine]);
+    } finally {
+      if (activeCompilation.current === compilation) activeCompilation.current = null;
+      if (
+        ranBuild &&
+        !buildThrew &&
+        !wasCancelled &&
+        generation === projectGeneration.current &&
+        autoCompileRef.current &&
+        (pendingAutoCompileRef.current || dirtyRef.current)
+      ) {
+        pendingAutoCompileRef.current = false;
+        scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }
+    }
+  }, [captureProjectCover, clearAutoCompileTimer, save, scheduleAutoCompile, setPdfOpen]);
+  compileRef.current = compile;
 
   const cancelCompile = useCallback(async (): Promise<void> => {
+    clearAutoCompileTimer();
+    pendingAutoCompileRef.current = false;
     try { await window.desktop.compiler.cancel(); }
     catch (caught) { setError(readableError(caught, "Could not cancel compilation")); }
-  }, []);
+  }, [clearAutoCompileTimer]);
 
   const setRoot = useCallback(async (rootDocument: string): Promise<void> => {
     const generation = projectGeneration.current;
@@ -599,11 +1083,18 @@ export function useWorkspaceController() {
     try {
       const project = await window.desktop.project.setRoot(rootDocument);
       if (generation !== projectGeneration.current) return;
-      setProjectResult((current) => current?.project.workspacePath === project.workspacePath ? { ...current, project } : current);
+      setProjectResult((current) => {
+        const next = current?.project.workspacePath === project.workspacePath ? { ...current, project } : current;
+        projectResultRef.current = next;
+        return next;
+      });
+      if (autoCompileRef.current && project.rootDocument) {
+        scheduleAutoCompile(0);
+      }
     } catch (caught) {
       if (generation === projectGeneration.current) setError(readableError(caught, "Could not set the main document"));
     }
-  }, []);
+  }, [scheduleAutoCompile]);
 
   const createFile = useCallback(async (filePath: string): Promise<string | null> => {
     setError(null);
@@ -632,7 +1123,9 @@ export function useWorkspaceController() {
 
   const movePath = useCallback(async (sourcePath: string, targetPath: string): Promise<string | null> => {
     const currentFile = activeFileRef.current;
+    const currentImage = activeImageRef.current;
     const movesActiveFile = Boolean(currentFile && isSameOrDescendant(currentFile.path, sourcePath));
+    const movesActiveImage = Boolean(currentImage && isSameOrDescendant(currentImage.path, sourcePath));
     if (movesActiveFile && dirtyRef.current && !await save()) return null;
     setError(null);
     try {
@@ -640,9 +1133,19 @@ export function useWorkspaceController() {
       const movedPath = result.paths[0] ?? targetPath;
       const [currentProject] = await Promise.all([window.desktop.project.current(), refreshFiles()]);
       if (currentProject) setProjectResult(currentProject);
-      if (currentFile && movesActiveFile) {
+      if (currentImage && movesActiveImage) {
+        const nextActivePath = remapDescendantPath(currentImage.path, sourcePath, movedPath);
+        if (isImageFilePath(nextActivePath)) await loadImage(nextActivePath);
+        else if (EDITABLE_FILE_PATTERN.test(nextActivePath)) await loadFile(nextActivePath);
+        else {
+          loadingSequence.current += 1;
+          activeImageRef.current = null;
+          setActiveImage(null);
+        }
+      } else if (currentFile && movesActiveFile) {
         const nextActivePath = remapDescendantPath(currentFile.path, sourcePath, movedPath);
         if (EDITABLE_FILE_PATTERN.test(nextActivePath)) await loadFile(nextActivePath);
+        else if (isImageFilePath(nextActivePath)) await loadImage(nextActivePath);
         else {
           loadingSequence.current += 1;
           activeFileRef.current = null;
@@ -653,19 +1156,27 @@ export function useWorkspaceController() {
           setSaveState("saved");
         }
       }
+      if (autoCompileRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
       return movedPath;
     } catch (caught) {
       setError(readableError(caught, "Could not move or rename the item"));
       return null;
     }
-  }, [loadFile, refreshFiles, save]);
+  }, [loadFile, loadImage, refreshFiles, save, scheduleAutoCompile]);
 
   const removePath = useCallback(async (relativePath: string): Promise<boolean> => {
     const currentFile = activeFileRef.current;
+    const currentImage = activeImageRef.current;
     const removesActiveFile = Boolean(currentFile && isSameOrDescendant(currentFile.path, relativePath));
+    const removesActiveImage = Boolean(currentImage && isSameOrDescendant(currentImage.path, relativePath));
     setError(null);
     try {
       await window.desktop.file.remove(relativePath);
+      if (removesActiveImage) {
+        loadingSequence.current += 1;
+        activeImageRef.current = null;
+        setActiveImage(null);
+      }
       if (removesActiveFile) {
         loadingSequence.current += 1;
         activeFileRef.current = null;
@@ -676,37 +1187,47 @@ export function useWorkspaceController() {
         setSaveState("saved");
       }
       const [currentProject] = await Promise.all([window.desktop.project.current(), refreshFiles()]);
-      if (currentProject) setProjectResult(currentProject);
+      if (currentProject) {
+        projectResultRef.current = currentProject;
+        setProjectResult(currentProject);
+      }
+      if (autoCompileRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
       return true;
     } catch (caught) {
       setError(readableError(caught, "Could not delete the item"));
       return false;
     }
-  }, [refreshFiles]);
+  }, [refreshFiles, scheduleAutoCompile]);
 
   const importFiles = useCallback(async (destinationDirectory: string): Promise<string[]> => {
     setError(null);
     try {
       const result = await window.desktop.file.importFiles(destinationDirectory);
-      if (result.paths.length > 0) await refreshFiles();
+      if (result.paths.length > 0) {
+        await refreshFiles();
+        if (autoCompileRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }
       return result.paths;
     } catch (caught) {
       setError(readableError(caught, "Could not add the selected files"));
       return [];
     }
-  }, [refreshFiles]);
+  }, [refreshFiles, scheduleAutoCompile]);
 
   const importFolder = useCallback(async (destinationDirectory: string): Promise<string[]> => {
     setError(null);
     try {
       const result = await window.desktop.file.importFolder(destinationDirectory);
-      if (result.paths.length > 0) await refreshFiles();
+      if (result.paths.length > 0) {
+        await refreshFiles();
+        if (autoCompileRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }
       return result.paths;
     } catch (caught) {
       setError(readableError(caught, "Could not add the selected folder"));
       return [];
     }
-  }, [refreshFiles]);
+  }, [refreshFiles, scheduleAutoCompile]);
 
   const importDropped = useCallback(async (droppedFiles: File[], destinationDirectory: string): Promise<string[]> => {
     setError(null);
@@ -714,21 +1235,48 @@ export function useWorkspaceController() {
       const sourcePaths = [...new Set(droppedFiles.map((file) => window.desktop.file.pathForDroppedFile(file)).filter(Boolean))];
       if (sourcePaths.length === 0) return [];
       const result = await window.desktop.file.importDropped(sourcePaths, destinationDirectory);
-      if (result.paths.length > 0) await refreshFiles();
+      if (result.paths.length > 0) {
+        await refreshFiles();
+        if (autoCompileRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+      }
       return result.paths;
     } catch (caught) {
       setError(readableError(caught, "Could not add the dropped files or folders"));
       return [];
     }
-  }, [refreshFiles]);
+  }, [refreshFiles, scheduleAutoCompile]);
 
   const setEngine = useCallback(async (engine: LatexEngine): Promise<void> => {
     try {
       const saved = await window.desktop.settings.set("compilerEngine", engine);
+      compilerEngineRef.current = saved.compilerEngine;
       setSettings((previous) => ({ ...previous, compilerEngine: saved.compilerEngine }));
+      if (autoCompileRef.current && projectResultRef.current?.project.rootDocument) {
+        scheduleAutoCompile(0);
+      }
     }
     catch (caught) { setError(readableError(caught, "Could not save compiler settings")); }
-  }, []);
+  }, [scheduleAutoCompile]);
+
+  const setAutoCompile = useCallback(async (enabled: boolean): Promise<void> => {
+    if (!enabled) {
+      clearAutoCompileTimer();
+      pendingAutoCompileRef.current = false;
+    }
+    try {
+      const saved = await window.desktop.settings.set("autoCompile", enabled);
+      const nextEnabled = Boolean(saved.autoCompile);
+      autoCompileRef.current = nextEnabled;
+      setSettings((previous) => ({ ...previous, autoCompile: nextEnabled }));
+      if (nextEnabled) {
+        const needsCompile = !compileResultRef.current?.pdfUrl || pdfStaleRef.current || dirtyRef.current;
+        if (needsCompile && projectResultRef.current?.project.rootDocument) {
+          scheduleAutoCompile(0);
+        }
+      }
+    }
+    catch (caught) { setError(readableError(caught, "Could not save auto-compile settings")); }
+  }, [clearAutoCompileTimer, scheduleAutoCompile]);
 
   const resizePanel = useCallback((key: "explorerWidth" | "pdfWidth" | "problemsHeight", value: number, persist: boolean): void => {
     setSettings((previous) => ({ ...previous, [key]: value }));
@@ -751,7 +1299,7 @@ export function useWorkspaceController() {
 
   const openFileAtLine = useCallback(async (filePath: string, line?: number): Promise<void> => {
     if (!await openFile(filePath)) return;
-    if (line !== undefined && line >= 1) {
+    if (line !== undefined && line >= 1 && !isImageFilePath(filePath)) {
       setJumpTarget({ path: filePath, line, nonce: Date.now() });
     }
   }, [openFile]);
@@ -832,8 +1380,12 @@ export function useWorkspaceController() {
     recentProjects,
     files,
     activeFile,
+    activeImage,
     content,
     saveState,
+    fileConflict,
+    resolveFileConflict,
+    syncEditorMeta,
     compileEvent,
     compileResult,
     diagnostics,
@@ -867,6 +1419,7 @@ export function useWorkspaceController() {
     cancelCompile,
     setRoot,
     setEngine,
+    setAutoCompile,
     resizePanel,
     selectDiagnostic,
     syncToPdf,

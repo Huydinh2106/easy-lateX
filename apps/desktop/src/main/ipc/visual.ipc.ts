@@ -23,6 +23,23 @@ export function registerVisualIpc(files: FileManager, tikz: TikzPreviewCompiler,
       await image.close();
     }
   });
+  ipcMain.handle(channels.visualReadPdf, async (event, workspace: unknown, value: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    if (workspace !== files.getWorkspaceRoot()) throw new Error('The active project changed.');
+    const file = assertString(value, 'PDF figure path');
+    if (!file.toLowerCase().endsWith('.pdf') || file.split('/').some(part => part.startsWith('.'))) {
+      throw new Error('Unsupported PDF figure.');
+    }
+    const source = await files.resolveExistingFile(file);
+    const handle = await open(source, 'r');
+    try {
+      const info = await handle.stat();
+      if (info.size > 16 * 1024 * 1024) throw new Error('PDF figure exceeds the preview size limit.');
+      return new Uint8Array(await handle.readFile());
+    } finally {
+      await handle.close();
+    }
+  });
   ipcMain.handle(channels.visualPreviewTikz, (event, value: unknown) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     if (!value || typeof value !== 'object') throw new Error('Invalid TikZ preview request.');

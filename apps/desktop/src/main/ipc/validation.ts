@@ -1,18 +1,6 @@
-import type { IpcMainInvokeEvent, WebContents } from "electron";
 import type { AppSettingKey, AppSettings, CompileOptions, MoveFileInput, SaveProjectCoverInput, SyncTeXForwardInput, SyncTeXInverseInput, UserSettingKey, WriteFileInput } from "@easy-latex/shared-types";
-
-export function assertTrustedSender(event: IpcMainInvokeEvent, trusted: WebContents | null): void {
-  if (!trusted || event.sender.id !== trusted.id || event.senderFrame !== trusted.mainFrame) {
-    throw new Error("IPC request came from an untrusted frame");
-  }
-}
-
-export function assertString(value: unknown, label: string, maximum = 4096): string {
-  if (typeof value !== "string" || !value || value.length > maximum || value.includes("\0")) {
-    throw new Error(`${label} must be a valid string`);
-  }
-  return value;
-}
+export { assertNonEmptyString as assertString, assertTrustedSender } from "../security/ipcGuard";
+import { assertNonEmptyString as assertString } from "../security/ipcGuard";
 
 export function parseWriteFileInput(value: unknown): WriteFileInput {
   if (!value || typeof value !== "object") throw new Error("Invalid file write request");
@@ -119,8 +107,8 @@ function parsePdfArtifact(value: unknown): string {
   return url;
 }
 
-const settingKeys = new Set<AppSettingKey>(["compilerEngine", "projectsDirectory", "explorerWidth", "pdfWidth", "problemsHeight", "recentProjects", "collaborationApiUrl"]);
-const userSettingKeys = new Set<UserSettingKey>(["compilerEngine", "explorerWidth", "pdfWidth", "problemsHeight"]);
+const settingKeys = new Set<AppSettingKey>(["compilerEngine", "autoCompile", "projectsDirectory", "explorerWidth", "pdfWidth", "problemsHeight", "recentProjects", "collaborationApiUrl"]);
+const userSettingKeys = new Set<UserSettingKey>(["compilerEngine", "autoCompile", "explorerWidth", "pdfWidth", "problemsHeight"]);
 
 export function parseSettingKey(value: unknown): AppSettingKey {
   if (typeof value !== "string" || !settingKeys.has(value as AppSettingKey)) throw new Error("Unknown setting key");
@@ -136,6 +124,10 @@ export function parseUserSettingKey(value: unknown): UserSettingKey {
 export function parseSettingValue<K extends AppSettingKey>(key: K, value: unknown): AppSettings[K] {
   if (key === "compilerEngine") {
     if (value !== "pdflatex" && value !== "xelatex" && value !== "lualatex") throw new Error("Unsupported compiler engine");
+    return value as AppSettings[K];
+  }
+  if (key === "autoCompile") {
+    if (typeof value !== "boolean") throw new Error("Auto compile setting must be a boolean");
     return value as AppSettings[K];
   }
   if (key === "recentProjects") {

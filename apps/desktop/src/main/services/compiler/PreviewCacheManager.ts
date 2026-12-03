@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Diagnostic, LatexEngine } from "@easy-latex/shared-types";
@@ -98,7 +99,12 @@ function extensionFor(name: string): string {
 }
 
 export function projectCacheKey(workspacePath: string): string {
-  const resolved = path.resolve(workspacePath);
+  let resolved: string;
+  try {
+    resolved = realpathSync(workspacePath);
+  } catch {
+    resolved = path.resolve(workspacePath);
+  }
   const normalized = process.platform === "win32" ? resolved.toLowerCase() : resolved;
   return createHash("sha256").update(`local:${normalized}`).digest("hex").slice(0, 32);
 }

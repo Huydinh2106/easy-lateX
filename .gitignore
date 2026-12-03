@@ -12,9 +12,10 @@ coverage/
 .vite/
 *.tsbuildinfo
 
-# Electron Forge output
+# Electron Forge output & bundled local TeX Live seed
 apps/desktop/.vite/
 apps/desktop/out/
+apps/desktop/resources/texlive/
 
 # Local LaTeX build products
 .easy-latex/build/

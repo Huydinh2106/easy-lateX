@@ -2,8 +2,11 @@ import { endsWithActiveComment, parseVisualDocument, replaceVisualRange, type Vi
 
 export interface VisualEditResult { source: string; focusIndex: number; emptyAt?: number; }
 
+const standardHeadingCommands = new Set(['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph']);
+
 export function setVisualStyle(source: string, block: VisualBlock, style: string): string {
   if (!['paragraph', 'section', 'subsection', 'subsubsection'].includes(style) || block.kind === 'protected' || block.kind === 'item') return source;
+  if (block.kind === 'heading' && block.command && !standardHeadingCommands.has(block.command.replace(/\*$/, ''))) return source;
   const content = source.slice(block.contentFrom, block.contentTo);
   // Keep starred headings unnumbered when changing their level.
   const command = style + (block.command?.endsWith('*') ? '*' : '');

@@ -1,5 +1,16 @@
 export type {
+  AiAgentAuthSummary,
+  AiAgentCapabilitiesSummary,
+  AiAgentConfigOption,
+  AiAgentConfigSelectOption,
+  AiAgentId,
   AiAgentMode,
+  AiAgentModelDiscovery,
+  AiAgentModelOption,
+  AiAgentQuotaItem,
+  AiAgentQuotaSummary,
+  AiAgentRuntimeSummary,
+  AiAgentSummary,
   AiApprovalDecisionInput,
   AiApprovalKind,
   AiApprovalPolicy,
@@ -7,6 +18,7 @@ export type {
   AiApprovalRequest,
   AiAttachedFileContext,
   AiChatMessage,
+  AiCheckpointAcceptResult,
   AiCheckpointChange,
   AiCompileToolInfo,
   AiContentBlock,
@@ -30,12 +42,16 @@ export type {
   AiOutlineProposal,
   AiOutlineSection,
   AiOutlineSectionLevel,
+  AiPermissionMode,
+  AiPermissionOption,
+  AiPlanEntry,
   AiProjectConfigMutation,
   AiProviderKind,
   AiProviderSource,
   AiRollbackResult,
   AiRunEvent,
   AiSelectionContext,
+  AiMessageAttachment,
   AiSendMessageInput,
   AiServiceStatus,
   AiSession,
@@ -48,10 +64,10 @@ export type {
   AiToolDefinition,
   AiTurnCheckpoint
 } from "./AiAgent";
-export type { CachedCompileResult, CompileEvent, CompileOptions, CompilePhase, CompileResult } from "./CompileResult";
-export type { DesktopApi, FormulaRecognitionResult, GitStatus, SyncTeXForwardInput, SyncTeXInverseInput, SyncTeXResult } from "./DesktopApi";
+export type { CachedCompileResult, CompileEvent, CompileOptions, CompilePhase, CompileResult, CompilerRuntimeStatus } from "./CompileResult";
+export type { DesktopApi, EditorSyncSnapshot, FormulaRecognitionResult, GitStatus, SyncTeXForwardInput, SyncTeXInverseInput, SyncTeXResult } from "./DesktopApi";
 export type { Diagnostic, DiagnosticSeverity } from "./Diagnostic";
-export type { FileChangeEvent, FileContent, FileEntry, FileEntryKind, FileMutationResult, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
+export type { FileChangeEvent, FileChangeItem, FileChangeKind, FileContent, FileEntry, FileEntryKind, FileMutationResult, ImageFileContent, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
 export type { CachedPdfCoverSource, LatexEngine, OpenProjectResult, Project, RecentProject, SaveProjectCoverInput } from "./Project";
 export type { AppSettingKey, AppSettings, UserSettingKey } from "./Settings";
 export type { SharedProjectSnapshot, GitRepository, GitFileMetadata, PublishChange, PublishTicket, Account, AccountState, Credentials, ProjectFileInput, SharedProject, SharedFile, EditLease, FileRevision, ProjectInvitation, DoneInput, SharedProjectInput, ProjectCollaborationLink, ProjectUpdateEvent, CollaborationApi } from "./Collaboration";

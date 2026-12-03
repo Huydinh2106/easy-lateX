@@ -1,4 +1,4 @@
-import { parseOutline, parseVisualDocument, type OutlineItem } from '@easy-latex/latex';
+import { examZeroArgPartCommands, getExamHeadingSpec, parseExamPreamble, parseOutline, parseVisualDocument, type OutlineItem } from '@easy-latex/latex';
 import { visualLineColumn, type VisualProjectDocument } from './projectDocument';
 
 export type OutlineEntry = OutlineItem & {visualOffset?: number};
@@ -10,10 +10,18 @@ export interface ProjectOutline {
 }
 
 export function parseProjectOutline(document: VisualProjectDocument, root: string): OutlineEntry[] {
-  const headings = new Set(parseVisualDocument(document.text).blocks
-    .filter(block => block.kind === 'heading').map(block => block.from));
+  const preamble = parseExamPreamble(document.text);
+  const blocks = parseVisualDocument(document.text, preamble).blocks;
+  const hasExam = blocks.some(
+    block => Boolean(block.exam)
+      || (block.kind === 'heading' && Boolean(block.command && getExamHeadingSpec(block.command, preamble)))
+      || (block.kind === 'protected' && Boolean(block.label && [...examZeroArgPartCommands.values()].includes(block.label)))
+  );
+  const validOffsets = new Set(blocks
+    .filter(block => block.kind === 'heading' || (hasExam && (Boolean(block.exam) || block.kind === 'paragraph' || (block.kind === 'protected' && Boolean(block.label && [...examZeroArgPartCommands.values()].includes(block.label))))))
+    .map(block => block.from));
   return parseOutline(document.text, root).flatMap(item => {
-    if (!headings.has(item.offset)) return [];
+    if (!validOffsets.has(item.offset)) return [];
     const span = document.spans.find(candidate => candidate.start <= item.offset && item.sourceRange.end <= candidate.end);
     if (!span) return [];
     const offset = span.sourceStart + item.offset - span.start;

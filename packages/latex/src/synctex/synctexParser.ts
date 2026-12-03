@@ -848,8 +848,11 @@ export function inverseSearch(
   let resolvedFile = rawPath.replace(/\\/g, "/");
   if (resolvedFile.startsWith("/workspace/")) {
     resolvedFile = resolvedFile.slice("/workspace/".length);
-  } else if (workspaceRoot && resolvedFile.startsWith(workspaceRoot.replace(/\\/g, "/"))) {
-    resolvedFile = resolvedFile.slice(workspaceRoot.length);
+  } else if (workspaceRoot) {
+    const normalizedRoot = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normalizedRoot && resolvedFile.toLowerCase().startsWith(`${normalizedRoot.toLowerCase()}/`)) {
+      resolvedFile = resolvedFile.slice(normalizedRoot.length + 1);
+    }
   }
   resolvedFile = resolvedFile.replace(/^(\.\/|\/)+/, "").replace(/\/\.\//g, "/");
 

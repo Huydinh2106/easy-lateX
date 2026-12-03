@@ -9,7 +9,9 @@ import {
   FolderOpen,
   FolderPlus,
   FolderUp,
+  Image as ImageIcon,
   Pencil,
+  Sparkles,
   Star,
   Trash2,
   X
@@ -17,6 +19,7 @@ import {
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { OutlineEntry } from "../editor/visual/projectOutline";
 import type { FileEntry } from "@easy-latex/shared-types";
+import { isImageFilePath } from "../../../shared/constants/files";
 import { FileOutline } from "./FileOutline";
 
 type CreateKind = "file" | "folder";
@@ -45,6 +48,7 @@ interface ProjectExplorerProps {
   onImportFolder(destinationDirectory: string): Promise<string[]>;
   onImportDropped(files: File[], destinationDirectory: string): Promise<string[]>;
   onSelectOutline(item: OutlineEntry): void;
+  onAddToAi?: ((entry: { path: string; kind: "file" | "directory" }) => void) | undefined;
 }
 
 interface ContextMenuState {
@@ -91,6 +95,9 @@ function isTexFile(entry: FileEntry): boolean {
 function FileIcon({ entry, open }: { entry: FileEntry; open?: boolean }) {
   if (entry.kind === "directory") {
     return open ? <FolderOpen aria-hidden="true" /> : <Folder aria-hidden="true" />;
+  }
+  if (isImageFilePath(entry.path)) {
+    return <ImageIcon aria-hidden="true" />;
   }
   return isTexFile(entry) ? (
     <FileCode2 aria-hidden="true" />
@@ -498,6 +505,10 @@ export function ProjectExplorer(props: ProjectExplorerProps) {
         <div ref={contextMenuRef} className="explorer-context-menu" role="menu" style={{ left: contextMenu.x, top: contextMenu.y }} onBlur={(event) => {
           if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setContextMenu(null);
         }}>
+          {props.onAddToAi ? <button type="button" role="menuitem" onClick={() => {
+            props.onAddToAi?.({ path: contextMenu.entry.path, kind: contextMenu.entry.kind });
+            setContextMenu(null);
+          }}><Sparkles aria-hidden="true" />Add to AI chat</button> : null}
           {props.onSetRoot && isTexFile(contextMenu.entry) ? <button type="button" role="menuitem"
             disabled={busy || props.disabled || props.rootChangeDisabled || contextMenu.entry.path === props.rootDocument}
             onClick={() => void setMainDocument(contextMenu)}><Star aria-hidden="true" />Set as Main Document</button> : null}

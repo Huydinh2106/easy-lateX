@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AccountState, FileEntry, OpenProjectResult, RecentProject } from '@easy-latex/shared-types';
+import type { AccountState, FileContent, FileEntry, OpenProjectResult, RecentProject } from '@easy-latex/shared-types';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   globalThis.ResizeObserver = class {
@@ -18,12 +18,13 @@ const workspace = vi.hoisted(() => ({
   settings: {
     projectsDirectory: '/local/projects',
     compilerEngine: 'pdflatex',
+    autoCompile: false,
     explorerWidth: 232,
     pdfWidth: 520,
     problemsHeight: 220
   },
   error: null as string | null,
-  activeFile: null,
+  activeFile: null as FileContent | null,
   files: [] as FileEntry[],
   content: '',
   saveState: 'saved' as const,
@@ -61,6 +62,7 @@ const workspace = vi.hoisted(() => ({
   cancelCompile: vi.fn(),
   setRoot: vi.fn(),
   setEngine: vi.fn(),
+  setAutoCompile: vi.fn(),
   resizePanel: vi.fn(),
   selectDiagnostic: vi.fn(),
   syncToPdf: vi.fn(),
@@ -77,6 +79,7 @@ const anonymous: AccountState = { configured: true, googleEnabled: false, accoun
 const signedIn: AccountState = { ...anonymous, account: { id: 'alice', displayName: 'Alice', email: 'alice@example.test' } };
 const auth = { state: vi.fn(), signIn: vi.fn(), cancel: vi.fn(), signOut: vi.fn() };
 const projectApi = { cachedPdfForCover: vi.fn(), saveCover: vi.fn() };
+const fileApi = { read: vi.fn() };
 const aiApi = {
   status: vi.fn(),
   listSessions: vi.fn(),
@@ -91,9 +94,12 @@ const aiApi = {
 beforeEach(() => {
   window.localStorage.clear();
   workspace.projectResult = null;
+  workspace.activeFile = null;
+  workspace.content = '';
   workspace.files = [];
   workspace.compileEvent = { phase: 'idle', message: 'Ready to compile' };
   workspace.settings.compilerEngine = 'pdflatex';
+  workspace.settings.autoCompile = false;
   workspace.recentProjects = [
     {
       name: 'Local paper',
@@ -123,7 +129,7 @@ beforeEach(() => {
   workspace.save.mockResolvedValue(true);
   workspace.createProject.mockResolvedValue(true);
   workspace.showProjects.mockResolvedValue(undefined);
-  Object.defineProperty(window, 'desktop', { value: { auth, project: projectApi, ai: aiApi }, configurable: true });
+  Object.defineProperty(window, 'desktop', { value: { auth, project: projectApi, file: fileApi, ai: aiApi }, configurable: true });
 });
 
 afterEach(cleanup);
@@ -206,6 +212,64 @@ describe('Local projects dashboard and covers', () => {
     expect(screen.getByRole('menuitem', { name: 'Set as Main Document' })).toBeDisabled();
   });
 
+  it('keeps the full Visual document and its editing buffer when selecting files in the project tree', async () => {
+    Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] });
+    const sources = new Map([
+      ['main.tex', '\\documentclass{article}\n\\begin{document}\nIntro paragraph.\n\\input{chapter}\n\\end{document}'],
+      ['chapter.tex', 'Included paragraph.'],
+      ['draft.tex', 'Separate draft.'],
+      ['refs.bib', '@article{example, title={Reference}}']
+    ]);
+    const read = (path: string): FileContent => {
+      const content = sources.get(path)!;
+      return { path, content, modifiedAt: 1, size: content.length };
+    };
+    workspace.projectResult = {
+      project: { name: 'Local paper', workspacePath: '/local/paper', rootDocument: 'main.tex' },
+      rootCandidates: ['main.tex']
+    };
+    workspace.files = [...sources.keys()].map(path => ({ path, name: path, kind: 'file', parentPath: '' }));
+    workspace.activeFile = read('main.tex');
+    workspace.content = workspace.activeFile.content;
+    fileApi.read.mockImplementation((path: string) => Promise.resolve(read(path)));
+
+    const view = render(<App />);
+    workspace.openFile.mockImplementation((path: string) => {
+      workspace.activeFile = read(path);
+      workspace.content = workspace.activeFile.content;
+      view.rerender(<App />);
+      return Promise.resolve(true);
+    });
+    const mode = screen.getByRole('switch', { name: 'Visual mode' });
+    fireEvent.click(mode);
+    const canvas = screen.getByRole('article', { name: 'Visual editor for main.tex' });
+    expect(await within(canvas).findByText('Included paragraph.')).toBeVisible();
+    const intro = within(canvas).getByText('Intro paragraph.');
+
+    for (const name of ['chapter.tex', 'draft.tex', 'refs.bib']) {
+      const row = screen.getByRole('treeitem', { name });
+      fireEvent.click(row);
+      expect(row).toHaveAttribute('aria-selected', 'true');
+      expect(mode).toBeChecked();
+      expect(within(canvas).getByText('Intro paragraph.')).toBe(intro);
+      expect(within(canvas).getByText('Included paragraph.')).toBeVisible();
+    }
+    expect(workspace.openFile).not.toHaveBeenCalled();
+
+    fireEvent.click(mode);
+    await waitFor(() => expect(mode).not.toBeChecked());
+    expect(workspace.openFile).toHaveBeenLastCalledWith('refs.bib');
+    expect(screen.getByLabelText('Editing refs.bib')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: 'draft.tex' }));
+    expect(workspace.openFile).toHaveBeenLastCalledWith('draft.tex');
+    expect(screen.getByLabelText('Editing draft.tex')).toBeVisible();
+    fireEvent.click(mode);
+    await waitFor(() => expect(mode).toBeChecked());
+    expect(workspace.openFile).toHaveBeenLastCalledWith('main.tex');
+    expect(within(screen.getByRole('article', { name: 'Visual editor for main.tex' })).getByText('Included paragraph.')).toBeVisible();
+  });
+
   it('lists the compiler choices in Edit and marks the selected engine', async () => {
     workspace.projectResult = { project: { name: 'Local paper', workspacePath: '/local/paper' }, rootCandidates: [] };
     const view = render(<App />);
@@ -224,6 +288,23 @@ describe('Local projects dashboard and covers', () => {
     fireEvent.click(edit);
     expect(engines().getByRole('menuitemradio', { name: 'XeLaTeX', checked: true })).toBeDisabled();
     expect(engines().getByRole('menuitemradio', { name: 'LuaLaTeX', checked: false })).toBeDisabled();
+  });
+
+  it('exposes Recompile and Auto Compile toggle in the File menu', async () => {
+    workspace.projectResult = { project: { name: 'Local paper', workspacePath: '/local/paper', rootDocument: 'main.tex' }, rootCandidates: ['main.tex'] };
+    const view = render(<App />);
+    await waitFor(() => expect(auth.state).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    expect(screen.getByRole('menuitem', { name: 'Recompile' })).toBeInTheDocument();
+    const autoItem = screen.getByRole('menuitemcheckbox', { name: 'Auto Compile', checked: false });
+    fireEvent.click(autoItem);
+    expect(workspace.setAutoCompile).toHaveBeenCalledWith(true);
+
+    workspace.settings.autoCompile = true;
+    view.rerender(<App />);
+    fireEvent.click(screen.getByRole('button', { name: 'File' }));
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Auto Compile', checked: true })).toBeInTheDocument();
   });
 
   it('backfills a missing cover image when a recent project already has a cached PDF', async () => {

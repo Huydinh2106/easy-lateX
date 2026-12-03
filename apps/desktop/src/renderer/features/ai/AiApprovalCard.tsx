@@ -5,7 +5,7 @@ import { AiDiffView } from "./AiDiffView";
 
 interface Props {
   approval: AiApprovalRequest;
-  onDecision(approvalId: string, approved: boolean): void;
+  onDecision(approvalId: string, approved: boolean, optionId?: string): void;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
 }
 
@@ -30,12 +30,12 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
             <code className="ai-approval-path">{approval.targetPath}</code>
             {approval.isDirectory && typeof approval.affectedFileCount === "number" ? (
               <span className="ai-approval-badge">
-                Thư mục · {approval.affectedFileCount} tệp
+                Folder · {approval.affectedFileCount} {approval.affectedFileCount === 1 ? "file" : "files"}
               </span>
             ) : null}
             {approval.isRootDocument ? (
               <span className="ai-approval-badge ai-approval-badge-danger">
-                Tài liệu chính (rootDocument)
+                Root document
               </span>
             ) : null}
           </div>
@@ -48,7 +48,7 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
         <div className="ai-approval-refs" role="note">
           <div className="ai-approval-refs-title">
             <FileWarning aria-hidden="true" />
-            <span>Đang được tham chiếu tại ({approval.references.length}):</span>
+            <span>Referenced in ({approval.references.length}):</span>
           </div>
           <ul>
             {approval.references.map((ref, idx) => (
@@ -76,7 +76,7 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
       {isDelete ? (
         <p className="ai-approval-backup-note">
           <ShieldCheck aria-hidden="true" />
-          <span>Bản sao lưu sẽ tự động lưu vào Checkpoint trước khi xóa để bạn có thể hoàn tác 1-click.</span>
+          <span>A backup snapshot is saved automatically before deletion so you can undo in one click.</span>
         </p>
       ) : null}
 
@@ -89,7 +89,7 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
             onClick={() => setDiffOpen(prev => !prev)}
           >
             {diffOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span>{diffOpen ? "Ẩn Diff" : "Xem Diff"}</span>
+            <span>{diffOpen ? "Hide diff" : "View diff"}</span>
           </button>
           {diffOpen ? <AiDiffView diff={approval.diff} onOpenFile={onOpenFile} /> : null}
         </div>
@@ -97,27 +97,46 @@ export function AiApprovalCard({ approval, onDecision, onOpenFile }: Props) {
 
       <div className="ai-approval-footer">
         {isPending ? (
-          <>
-            <button
-              type="button"
-              className={`button ${isDelete ? "button-danger" : "button-primary"} ai-approval-btn`}
-              onClick={() => onDecision(approval.id, true)}
-            >
-              <Check aria-hidden="true" />
-              <span>Chấp nhận</span>
-            </button>
-            <button
-              type="button"
-              className="button button-secondary ai-approval-btn"
-              onClick={() => onDecision(approval.id, false)}
-            >
-              <X aria-hidden="true" />
-              <span>Từ chối</span>
-            </button>
-          </>
+          approval.permissionOptions && approval.permissionOptions.length > 0 ? (
+            <>
+              {approval.permissionOptions.map(option => {
+                const isAllow = option.kind === "allow_once" || option.kind === "allow_always";
+                return (
+                  <button
+                    key={option.optionId}
+                    type="button"
+                    className={`button ${isAllow ? (isDelete ? "button-danger" : "button-primary") : "button-secondary"} ai-approval-btn`}
+                    onClick={() => onDecision(approval.id, isAllow, option.optionId)}
+                  >
+                    {isAllow ? <Check aria-hidden="true" /> : <X aria-hidden="true" />}
+                    <span>{option.name}</span>
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`button ${isDelete ? "button-danger" : "button-primary"} ai-approval-btn`}
+                onClick={() => onDecision(approval.id, true)}
+              >
+                <Check aria-hidden="true" />
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                className="button button-secondary ai-approval-btn"
+                onClick={() => onDecision(approval.id, false)}
+              >
+                <X aria-hidden="true" />
+                <span>Reject</span>
+              </button>
+            </>
+          )
         ) : (
           <span className={`ai-approval-result ai-approval-result-${approval.status}`}>
-            {approval.status === "approved" ? "Đã chấp nhận" : "Đã từ chối"}
+            {approval.status === "approved" ? "Approved" : "Rejected"}
           </span>
         )}
       </div>

@@ -2,6 +2,7 @@ import type { LatexEngine } from "./Project";
 
 export interface AppSettings {
   compilerEngine: LatexEngine;
+  autoCompile: boolean;
   projectsDirectory: string;
   explorerWidth: number;
   pdfWidth: number;
@@ -12,4 +13,4 @@ export interface AppSettings {
 
 export type AppSettingKey = keyof AppSettings;
 
-export type UserSettingKey = "compilerEngine" | "explorerWidth" | "pdfWidth" | "problemsHeight";
+export type UserSettingKey = "compilerEngine" | "autoCompile" | "explorerWidth" | "pdfWidth" | "problemsHeight";

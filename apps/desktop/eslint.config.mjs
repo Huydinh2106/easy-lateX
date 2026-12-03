@@ -9,7 +9,7 @@ export default tseslint.config(
   {
     languageOptions: {
       parserOptions: {
-        projectService: { allowDefaultProject: ["test/fixtures/compiler/verify.mjs"] },
+        projectService: { allowDefaultProject: ["test/fixtures/compiler/verify.mjs", "scripts/texlive-cli.mjs"] },
         tsconfigRootDir: import.meta.dirname
       },
       globals: { ...globals.browser, ...globals.node }
@@ -22,7 +22,7 @@ export default tseslint.config(
     }
   },
   {
-    files: ["test/fixtures/compiler/verify.mjs"],
+    files: ["test/fixtures/compiler/verify.mjs", "scripts/texlive-cli.mjs"],
     extends: [tseslint.configs.disableTypeChecked]
   }
 );

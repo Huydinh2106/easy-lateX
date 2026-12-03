@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AiRunEvent, CompileResult, DesktopApi, FileChangeEvent, OpenProjectResult } from "@easy-latex/shared-types";
+import type { AiRunEvent, AppSettings, CompileResult, DesktopApi, FileChangeEvent, OpenProjectResult } from "@easy-latex/shared-types";
 import { useWorkspaceController } from "../src/renderer/hooks/useWorkspaceController";
 
 const pdfUrl = "easy-latex://pdf/11111111-1111-4111-8111-111111111111";
@@ -22,6 +22,7 @@ const compiled: CompileResult = {
 };
 const settings = {
   compilerEngine: "pdflatex" as const,
+  autoCompile: false,
   projectsDirectory: "/",
   explorerWidth: 232,
   pdfWidth: 520,
@@ -205,5 +206,96 @@ describe("AI workspace synchronization", () => {
     expect(view.result.current.diagnostics).toHaveLength(0);
     expect(view.result.current.pdfStale).toBe(false);
     expect(view.result.current.compileEvent.phase).toBe("success");
+  });
+
+  it("preserves unsaved editor content on external batched FileWatcher changes and supports conflict resolution", async () => {
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+
+    // User has unsaved local edits
+    act(() => {
+      view.result.current.changeContent("Unsaved user edit");
+    });
+    expect(view.result.current.saveState).toBe("modified");
+
+    // External tool modifies main.tex on disk via batched Chokidar FileChangeEvent
+    api.file.read.mockResolvedValueOnce({
+      path: "main.tex",
+      content: "External disk edit",
+      modifiedAt: 500,
+      size: 18
+    });
+
+    await act(async () => {
+      fileChangeListener?.({
+        kind: "changed",
+        path: "main.tex",
+        source: "external",
+        changes: [{ kind: "changed", path: "main.tex" }]
+      });
+      await Promise.resolve();
+    });
+
+    // Unsaved editor content must NEVER be silently overwritten
+    await waitFor(() => expect(view.result.current.fileConflict).not.toBeNull());
+    expect(view.result.current.content).toBe("Unsaved user edit");
+    expect(view.result.current.saveState).toBe("conflict");
+    expect(view.result.current.fileConflict?.diskContent).toBe("External disk edit");
+
+    // Resolve with merge -> produces conflict markers with both versions
+    act(() => {
+      view.result.current.resolveFileConflict("merge");
+    });
+    expect(view.result.current.fileConflict).toBeNull();
+    expect(view.result.current.saveState).toBe("modified");
+    expect(view.result.current.content).toContain("Unsaved user edit");
+    expect(view.result.current.content).toContain("External disk edit");
+  });
+
+  it("handles MCP navigate_pdf push events via window.desktop.editor", async () => {
+    let navListener: ((event: { page: number }) => void) | null = null;
+    (api as Record<string, unknown>).editor = {
+      syncState: vi.fn().mockResolvedValue(undefined),
+      onNavigatePdf: vi.fn((cb: (event: { page: number }) => void) => {
+        navListener = cb;
+        return () => { navListener = null; };
+      })
+    };
+
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+
+    act(() => {
+      navListener?.({ page: 4 });
+    });
+
+    expect(view.result.current.previewMode).toBe("pdf");
+    expect(view.result.current.pdfOpen).toBe(true);
+    expect(view.result.current.pdfJumpTarget?.page).toBe(4);
+  });
+
+  it("syncs compilerEngine and autoCompile live when main process pushes settings:changed from AI tools", async () => {
+    let settingsListener: ((next: AppSettings) => void) | null = null;
+    (api.settings as Record<string, unknown>).onChanged = vi.fn((cb: (next: AppSettings) => void) => {
+      settingsListener = cb;
+      return () => { settingsListener = null; };
+    });
+
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+    expect(view.result.current.settings.compilerEngine).toBe("pdflatex");
+    expect(view.result.current.settings.autoCompile).toBe(false);
+
+    act(() => {
+      settingsListener?.({ ...settings, compilerEngine: "xelatex", autoCompile: true });
+    });
+
+    expect(view.result.current.settings.compilerEngine).toBe("xelatex");
+    expect(view.result.current.settings.autoCompile).toBe(true);
+    await act(() => view.result.current.compile());
+    expect(api.compiler.build).toHaveBeenCalledWith({
+      engine: "xelatex",
+      rootDocument: "main.tex"
+    });
   });
 });

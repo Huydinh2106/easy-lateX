@@ -1,23 +1,47 @@
 import {
   ArrowUp,
-  AtSign,
   CircleAlert,
   FileText,
+  Folder,
   LogIn,
+  Paperclip,
+  Plus,
   RefreshCw,
   Sparkles,
   Square,
   Wrench,
   X
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent
+} from "react";
 import type {
-  AiAgentMode,
+  AiAgentId,
+  AiAgentModelDiscovery,
+  AiAgentSummary,
+  AiAttachedFileContext,
   AiContextSnapshot,
+  AiMessageAttachment,
+  AiPermissionMode,
   AiProviderSource,
   AiSelectionContext,
   AiServiceStatus
 } from "@easy-latex/shared-types";
+import {
+  AI_ATTACHMENT_ACCEPT,
+  MAX_AI_ATTACHMENTS,
+  formatAttachmentSize,
+  readAiAttachmentFiles
+} from "./aiAttachments";
+import { AiAgentModelPopover } from "./AiAgentModelPopover";
+import type { AiPreviewImage } from "./AiImageLightbox";
+import { AiPermissionPopover } from "./AiPermissionPopover";
 
 interface Props {
   draft: string;
@@ -27,33 +51,36 @@ interface Props {
   onRetryStatus(): void;
   onFixCompileErrors?: (() => void) | undefined;
   onSignIn?: (() => void) | undefined;
+  onOpenSettings?: (() => void) | undefined;
   connected: boolean;
   status: AiServiceStatus;
   statusLoading: boolean;
   streaming: boolean;
-  mode: AiAgentMode;
-  onModeChange(mode: AiAgentMode): void;
+  permissionMode?: AiPermissionMode | undefined;
+  permissionChanging?: boolean | undefined;
+  onSetPermissionMode?: ((mode: AiPermissionMode, fullAccessAcknowledged?: boolean) => void) | undefined;
+  agents?: AiAgentSummary[] | undefined;
+  activeAgentId?: AiAgentId | undefined;
+  modelDiscoveries?: Partial<Record<AiAgentId, AiAgentModelDiscovery>> | undefined;
+  modelCatalogLoading?: boolean | undefined;
+  modelSelecting?: boolean | undefined;
+  onOpenModelCatalog?: (() => void) | undefined;
+  onSelectModel?: ((agentId: AiAgentId, modelId: string, thinkingLevel?: string) => void) | undefined;
+  onSetConfigOption?: ((agentId: AiAgentId, configId: string, value: string | boolean) => void) | undefined;
   error: string | null;
   context?: AiContextSnapshot | undefined;
   activeProviderLabel?: string | undefined;
   providerSource?: AiProviderSource | undefined;
   selection?: AiSelectionContext | null | undefined;
   onClearSelection?: (() => void) | undefined;
-  attachedFiles: string[];
-  onAttachFile(path: string): void;
+  attachedFiles: AiAttachedFileContext[];
   onRemoveAttachedFile(path: string): void;
+  attachments: AiMessageAttachment[];
+  onAddAttachments(items: AiMessageAttachment[]): void;
+  onRemoveAttachment(id: string): void;
+  onPreviewImage?: ((images: AiPreviewImage[], index: number) => void) | undefined;
+  recentPrompts?: string[] | undefined;
   focusNonce?: number | undefined;
-}
-
-const MAX_SUGGESTIONS = 8;
-
-function detectMentionToken(text: string, caret: number): { start: number; end: number; query: string } | null {
-  const before = text.slice(0, caret);
-  const match = /(?:^|\s)@([^\s]*)$/.exec(before);
-  if (!match) return null;
-  const query = match[1] ?? "";
-  const start = caret - query.length - 1;
-  return { start, end: caret, query };
 }
 
 export function AiComposer({
@@ -64,12 +91,22 @@ export function AiComposer({
   onRetryStatus,
   onFixCompileErrors,
   onSignIn,
+  onOpenSettings,
   connected,
   status,
   statusLoading,
   streaming,
-  mode,
-  onModeChange,
+  permissionMode = "agent",
+  permissionChanging = false,
+  onSetPermissionMode,
+  agents = [],
+  activeAgentId,
+  modelDiscoveries,
+  modelCatalogLoading,
+  modelSelecting = false,
+  onOpenModelCatalog,
+  onSelectModel,
+  onSetConfigOption,
   error,
   context,
   activeProviderLabel,
@@ -77,35 +114,33 @@ export function AiComposer({
   selection,
   onClearSelection,
   attachedFiles,
-  onAttachFile,
   onRemoveAttachedFile,
+  attachments,
+  onAddAttachments,
+  onRemoveAttachment,
+  onPreviewImage,
+  recentPrompts = [],
   focusNonce
 }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
-  const [pickerManualOpen, setPickerManualOpen] = useState(false);
-  const [highlightIndex, setHighlightIndex] = useState(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [processingUpload, setProcessingUpload] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
-  const canSend = connected && status.available && !streaming && draft.trim().length > 0;
-  const activeFileName = context?.activeFilePath?.split("/").at(-1);
+  // Prompt history state (ArrowUp/ArrowDown navigation)
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const savedDraftRef = useRef<string>("");
+
+  const canSend =
+    connected &&
+    status.available &&
+    !streaming &&
+    !modelSelecting &&
+    !permissionChanging &&
+    !processingUpload &&
+    (draft.trim().length > 0 || attachments.length > 0);
   const errorCount = context?.diagnostics?.filter(item => item.severity === "error").length ?? 0;
-  const projectFiles = context?.projectFiles ?? [];
-
-  const filePickerOpen = !streaming && projectFiles.length > 0 && (mentionQuery !== null || pickerManualOpen);
-  const filterQuery = (mentionQuery ?? "").trim().toLowerCase();
-
-  const fileSuggestions = useMemo(() => {
-    if (!filePickerOpen) return [];
-    return projectFiles
-      .filter(filePath => !attachedFiles.includes(filePath))
-      .filter(filePath => !filterQuery || filePath.toLowerCase().includes(filterQuery))
-      .slice(0, MAX_SUGGESTIONS);
-  }, [filePickerOpen, projectFiles, attachedFiles, filterQuery]);
-
-  useEffect(() => {
-    setHighlightIndex(0);
-  }, [filterQuery, filePickerOpen]);
 
   useEffect(() => {
     if (focusNonce) {
@@ -117,84 +152,131 @@ export function AiComposer({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(168, Math.max(46, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(176, Math.max(40, el.scrollHeight))}px`;
   }, [draft]);
 
-  const selectSuggestedFile = (filePath: string) => {
-    onAttachFile(filePath);
-    if (mentionRange) {
-      const next = `${draft.slice(0, mentionRange.start)}${draft.slice(mentionRange.end)}`.replace(/\s{2,}/g, " ");
-      onDraftChange(next);
+  const processIncomingFiles = async (rawFiles: File[]) => {
+    if (rawFiles.length === 0 || streaming) return;
+    setAttachmentError(null);
+    setProcessingUpload(true);
+    try {
+      const result = await readAiAttachmentFiles(rawFiles, attachments.length);
+      if (result.added.length > 0) {
+        onAddAttachments(result.added);
+      }
+      if (result.errors.length > 0) {
+        setAttachmentError(result.errors[0] ?? null);
+      }
+    } catch (caught) {
+      setAttachmentError(caught instanceof Error ? caught.message : "Could not attach selected file.");
+    } finally {
+      setProcessingUpload(false);
     }
-    setMentionQuery(null);
-    setMentionRange(null);
-    setPickerManualOpen(false);
-    textareaRef.current?.focus();
   };
 
-  const handleTextChange = (nextValue: string, selectionStart: number) => {
-    onDraftChange(nextValue);
-    const mention = detectMentionToken(nextValue, selectionStart);
-    if (mention) {
-      setMentionQuery(mention.query);
-      setMentionRange({ start: mention.start, end: mention.end });
-      setPickerManualOpen(false);
-    } else {
-      setMentionQuery(null);
-      setMentionRange(null);
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = "";
+    if (selected.length > 0) {
+      void processIncomingFiles(selected);
     }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void processIncomingFiles(files);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (streaming) return;
+    if (event.dataTransfer?.types?.includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      if (!dragOver) setDragOver(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setDragOver(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDragOver(false);
+    if (streaming) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (files.length > 0) {
+      void processIncomingFiles(files);
+    }
+  };
+
+  const handleTextChange = (nextValue: string) => {
+    onDraftChange(nextValue);
+    setHistoryIndex(-1);
+    if (attachmentError) setAttachmentError(null);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (filePickerOpen && fileSuggestions.length > 0) {
-      if (event.key === "ArrowDown") {
+    // 1. Prompt history cycling (ArrowUp when empty or browsing, ArrowDown while browsing)
+    if (!streaming && recentPrompts.length > 0) {
+      const el = event.currentTarget;
+      const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
+      const atEnd = el.selectionStart === draft.length && el.selectionEnd === draft.length;
+      if (event.key === "ArrowUp" && (draft.length === 0 || (historyIndex >= 0 && atStart))) {
         event.preventDefault();
-        setHighlightIndex(prev => (prev + 1) % fileSuggestions.length);
+        if (historyIndex === -1) {
+          savedDraftRef.current = draft;
+          const lastIdx = recentPrompts.length - 1;
+          setHistoryIndex(lastIdx);
+          onDraftChange(recentPrompts[lastIdx] ?? "");
+        } else if (historyIndex > 0) {
+          const prevIdx = historyIndex - 1;
+          setHistoryIndex(prevIdx);
+          onDraftChange(recentPrompts[prevIdx] ?? "");
+        }
         return;
       }
-      if (event.key === "ArrowUp") {
+      if (event.key === "ArrowDown" && historyIndex >= 0 && atEnd) {
         event.preventDefault();
-        setHighlightIndex(prev => (prev - 1 + fileSuggestions.length) % fileSuggestions.length);
+        if (historyIndex < recentPrompts.length - 1) {
+          const nextIdx = historyIndex + 1;
+          setHistoryIndex(nextIdx);
+          onDraftChange(recentPrompts[nextIdx] ?? "");
+        } else {
+          setHistoryIndex(-1);
+          onDraftChange(savedDraftRef.current);
+        }
         return;
       }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setMentionQuery(null);
-        setMentionRange(null);
-        setPickerManualOpen(false);
-        return;
-      }
-      if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        const picked = fileSuggestions[highlightIndex] ?? fileSuggestions[0];
-        if (picked) selectSuggestedFile(picked);
-        return;
-      }
-    } else if (filePickerOpen && event.key === "Escape") {
-      event.preventDefault();
-      setMentionQuery(null);
-      setMentionRange(null);
-      setPickerManualOpen(false);
-      return;
     }
 
+    // 2. Send on Enter
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (canSend) onSend();
+      if (canSend) {
+        setHistoryIndex(-1);
+        setAttachmentError(null);
+        onSend();
+      }
     }
   };
 
-  const hasUnavailableAlert = Boolean(error) || !connected || (!statusLoading && !status.available);
-  const primaryProvider = activeProviderLabel ?? status.configuredProviders[0] ?? "Free AI";
-  const providerBadge = providerSource === "gateway"
-    ? "Free"
-    : providerSource === "ollama"
-      ? "Local"
-      : "BYOK";
+  const effectiveError = attachmentError ?? error;
+  const hasUnavailableAlert = Boolean(effectiveError) || !connected || (!statusLoading && !status.available);
+  const primaryProvider = activeProviderLabel ?? status.configuredProviders[0] ?? "ACP Agent";
+  const providerBadge = providerSource === "acp" ? "ACP" : "Free";
   const showLowQuota = providerSource === "gateway" && connected && status.available && typeof status.remainingDaily === "number" && status.remainingDaily <= 5;
-  const canQuickFixCompile = Boolean(onFixCompileErrors && errorCount > 0 && connected && status.available && !streaming);
+  const canQuickFixCompile = Boolean(onFixCompileErrors && errorCount > 0 && connected && status.available && !streaming && !modelSelecting && !permissionChanging);
+  const hasAcpAgents = agents.length > 0;
+  const selectedAgentId = activeAgentId ?? status.activeAgentId ?? agents[0]?.id;
+  const supportsFullAccess = agents.some(agent => agent.id === selectedAgentId && agent.capabilities.supportsFullAccessMode);
 
-  let alertMessage = error ?? "";
+  let alertMessage = effectiveError ?? "";
   if (!alertMessage) {
     if (!connected) {
       alertMessage = "AI chat is not connected yet.";
@@ -207,220 +289,306 @@ export function AiComposer({
     ? (selection.label ?? `${selection.path.split("/").at(-1)}:${selection.startLine}${selection.endLine > selection.startLine ? `-${selection.endLine}` : ""}`)
     : null;
 
+  const showStatusRow = errorCount > 0;
+  const showChipsRow = Boolean(selectionSummary || attachedFiles.length > 0 || attachments.length > 0);
+  const showTopStrip = hasUnavailableAlert || showStatusRow || showChipsRow;
+
+  const placeholder = selectionSummary
+    ? `Ask AI to explain or edit ${selectionSummary}…`
+    : "Ask anything, request edits, or attach images & files…";
+
+  const attachLimitReached = attachments.length >= MAX_AI_ATTACHMENTS;
+
   return (
     <div className="ai-chat-composer">
-      {hasUnavailableAlert ? (
-        <div className="ai-composer-shelf ai-composer-shelf-alert" role="status">
-          <span id="ai-connection-status" className="ai-shelf-text">
-            <CircleAlert aria-hidden="true" />
-            <span>{alertMessage}</span>
-          </span>
-          {connected && !statusLoading && !status.available ? (
-            status.requiresSignIn && onSignIn ? (
-              <button type="button" className="ai-shelf-action" onClick={onSignIn}>
-                <LogIn aria-hidden="true" />
-                <span>Sign in</span>
-              </button>
-            ) : (
-              <button type="button" className="ai-shelf-action" onClick={onRetryStatus}>
-                <RefreshCw aria-hidden="true" />
-                <span>Retry</span>
-              </button>
-            )
-          ) : null}
-        </div>
-      ) : activeFileName || errorCount > 0 ? (
-        <div className="ai-composer-shelf">
-          <span id="ai-connection-status" className="ai-shelf-text">
-            {activeFileName ? (
-              <>
-                <FileText aria-hidden="true" />
-                <span className="ai-shelf-file">{activeFileName}</span>
-              </>
-            ) : null}
-            {errorCount > 0 ? (
-              <span className="ai-shelf-badge">{errorCount} {errorCount === 1 ? "error" : "errors"}</span>
-            ) : null}
-          </span>
-          {canQuickFixCompile ? (
-            <button
-              type="button"
-              className="ai-shelf-action ai-fix-compile-btn"
-              onClick={onFixCompileErrors}
-              title="Nhờ AI đọc lỗi biên dịch, tự sửa và biên dịch lại"
-            >
-              <Wrench aria-hidden="true" />
-              <span>Sửa lỗi biên dịch</span>
-            </button>
-          ) : null}
-        </div>
-      ) : (
-        <span id="ai-connection-status" className="sr-only">
-          {statusLoading ? "Connecting to Easy LaTeX AI" : "Easy LaTeX AI ready"}
-        </span>
-      )}
+      <div
+        className={`ai-composer-card${dragOver ? " is-drag-over" : ""}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={AI_ATTACHMENT_ACCEPT}
+          className="sr-only"
+          aria-label="Upload images or files"
+          onChange={handleFileInputChange}
+        />
 
-      {(selectionSummary || attachedFiles.length > 0) ? (
-        <div className="ai-context-chips" aria-label="Ngữ cảnh đính kèm">
-          {selectionSummary ? (
-            <span className="ai-context-chip ai-context-chip-selection" title={selection?.text.slice(0, 200)}>
-              <Sparkles aria-hidden="true" />
-              <span>Vùng chọn: {selectionSummary}</span>
-              {onClearSelection ? (
-                <button
-                  type="button"
-                  className="ai-context-chip-remove"
-                  aria-label="Bỏ chọn vùng văn bản"
-                  onClick={onClearSelection}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              ) : null}
-            </span>
-          ) : null}
-          {attachedFiles.map(filePath => (
-            <span key={filePath} className="ai-context-chip" title={filePath}>
-              <AtSign aria-hidden="true" />
-              <span>{filePath}</span>
-              <button
-                type="button"
-                className="ai-context-chip-remove"
-                aria-label={`Gỡ tệp ${filePath}`}
-                onClick={() => onRemoveAttachedFile(filePath)}
-              >
-                <X aria-hidden="true" />
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {filePickerOpen ? (
-        <div className="ai-mention-popover" role="listbox" aria-label="Đính kèm tệp dự án">
-          <div className="ai-mention-header">
-            <span>Đính kèm tệp dự án (@tệp)</span>
-            <button
-              type="button"
-              className="ai-mention-close"
-              aria-label="Đóng danh sách tệp"
-              onClick={() => {
-                setMentionQuery(null);
-                setMentionRange(null);
-                setPickerManualOpen(false);
-              }}
-            >
-              <X aria-hidden="true" />
-            </button>
-          </div>
-          {fileSuggestions.length > 0 ? (
-            <ul className="ai-mention-list">
-              {fileSuggestions.map((filePath, idx) => (
-                <li key={filePath}>
+        {showTopStrip ? (
+          <div className={`ai-composer-top${hasUnavailableAlert ? " ai-composer-top-alert" : ""}`}>
+            {hasUnavailableAlert ? (
+              <div className="ai-composer-shelf-row" role="status">
+                <span id="ai-connection-status" className="ai-shelf-text">
+                  <CircleAlert aria-hidden="true" />
+                  <span>{alertMessage}</span>
+                </span>
+                {attachmentError ? (
                   <button
                     type="button"
-                    role="option"
-                    aria-selected={idx === highlightIndex}
-                    className={`ai-mention-option${idx === highlightIndex ? " is-highlighted" : ""}`}
-                    onMouseDown={event => event.preventDefault()}
-                    onClick={() => selectSuggestedFile(filePath)}
+                    className="ai-shelf-action"
+                    aria-label="Dismiss upload error"
+                    onClick={() => setAttachmentError(null)}
                   >
-                    <FileText aria-hidden="true" />
-                    <span>{filePath}</span>
+                    <X aria-hidden="true" />
                   </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="ai-mention-empty">Không tìm thấy tệp phù hợp.</p>
-          )}
-        </div>
-      ) : null}
+                ) : connected && !statusLoading && !status.available ? (
+                  status.requiresSignIn && onSignIn && (!hasAcpAgents || selectedAgentId === "builtin") ? (
+                    <div className="ai-shelf-action-group">
+                      <button type="button" className="ai-shelf-action" onClick={onSignIn}>
+                        <LogIn aria-hidden="true" />
+                        <span>Sign in</span>
+                      </button>
+                      {hasAcpAgents && onOpenSettings ? (
+                        <button type="button" className="ai-shelf-action" onClick={() => onOpenSettings()}>
+                          <span>Agent settings</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : hasAcpAgents && onOpenSettings ? (
+                    <div className="ai-shelf-action-group">
+                      <button type="button" className="ai-shelf-action" onClick={() => onOpenSettings()}>
+                        <span>Agent settings</span>
+                      </button>
+                      <button type="button" className="ai-shelf-action" onClick={onRetryStatus}>
+                        <RefreshCw aria-hidden="true" />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button type="button" className="ai-shelf-action" onClick={onRetryStatus}>
+                      <RefreshCw aria-hidden="true" />
+                      <span>Retry</span>
+                    </button>
+                  )
+                ) : null}
+              </div>
+            ) : showStatusRow ? (
+              <div className="ai-composer-shelf-row">
+                <span className="ai-shelf-text">
+                  {errorCount > 0 ? (
+                    <span id="ai-connection-status" className="ai-shelf-badge">
+                      {errorCount} {errorCount === 1 ? "error" : "errors"}
+                    </span>
+                  ) : null}
+                </span>
 
-      <div className="ai-composer-card">
-        <textarea
-          ref={textareaRef}
-          aria-label="Message AI"
-          aria-describedby="ai-connection-status"
-          placeholder={
-            selectionSummary
-              ? `Nhập yêu cầu chỉnh sửa cho ${selectionSummary}…`
-              : mode === "outline"
-                ? "Mô tả báo cáo cần viết — AI sẽ lập dàn ý để bạn chỉnh và duyệt trước…"
-                : mode === "agent"
-                  ? "Yêu cầu AI viết, sửa hoặc biên dịch dự án LaTeX (gõ @ để đính kèm tệp)…"
-                  : "Đặt câu hỏi về LaTeX (chỉ hỏi đáp, không sửa tệp)…"
-          }
-          rows={2}
-          value={draft}
-          onChange={event => handleTextChange(event.target.value, event.target.selectionStart)}
-          onKeyDown={handleKeyDown}
-        />
-        <div className="ai-composer-footer">
-          <div className="ai-composer-meta">
-            <div className="ai-mode-switch" role="group" aria-label="AI mode">
-              <button
-                type="button"
-                className="ai-mode-option"
-                aria-pressed={mode === "agent"}
-                disabled={streaming}
-                title="Thực thi ngay trên tệp dự án kèm Diff, tự biên dịch và Hoàn tác"
-                onClick={() => onModeChange("agent")}
-              >
-                Thực thi ngay
-              </button>
-              <button
-                type="button"
-                className="ai-mode-option"
-                aria-pressed={mode === "outline"}
-                disabled={streaming}
-                title="Lập dàn ý để bạn xem, chỉnh sửa và duyệt trước khi tạo bản nháp"
-                onClick={() => onModeChange("outline")}
-              >
-                Duyệt dàn ý
-              </button>
-              <button
-                type="button"
-                className="ai-mode-option"
-                aria-pressed={mode === "ask"}
-                disabled={streaming}
-                title="Chỉ hỏi đáp, không chỉnh sửa tệp"
-                onClick={() => onModeChange("ask")}
-              >
-                Chỉ hỏi đáp
-              </button>
-            </div>
-
-            {projectFiles.length > 0 ? (
-              <button
-                type="button"
-                className="ai-attach-file-btn"
-                aria-label="Đính kèm tệp (@)"
-                aria-expanded={filePickerOpen}
-                title="Đính kèm tệp dự án (@tệp)"
-                disabled={streaming}
-                onClick={() => {
-                  setMentionQuery(null);
-                  setMentionRange(null);
-                  setPickerManualOpen(prev => !prev);
-                }}
-              >
-                <AtSign aria-hidden="true" />
-              </button>
+                <div className="ai-shelf-action-group">
+                  {canQuickFixCompile ? (
+                    <button
+                      type="button"
+                      className="ai-shelf-action ai-fix-compile-btn"
+                      aria-label="Fix errors"
+                      onClick={onFixCompileErrors}
+                      title="Ask AI to inspect compilation errors across the project, fix LaTeX issues, and recompile"
+                    >
+                      <Wrench aria-hidden="true" />
+                      <span>
+                        Fix<span className="ai-fix-label-long">{" "}errors</span>
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             ) : null}
 
-            <span className="ai-model-pill" title="Easy LaTeX AI Provider">
-              <Sparkles aria-hidden="true" />
-              <span>{statusLoading ? "Connecting…" : primaryProvider}</span>
-              {connected && status.available ? <small>{providerBadge}</small> : null}
-            </span>
+            {showChipsRow ? (
+              <div className="ai-context-chips" aria-label="Attached context">
+                {selectionSummary ? (
+                  <span className="ai-context-chip ai-context-chip-selection" title={selection?.text.slice(0, 200)}>
+                    <Sparkles aria-hidden="true" />
+                    <span>Selection: {selectionSummary}</span>
+                    {onClearSelection ? (
+                      <button
+                        type="button"
+                        className="ai-context-chip-remove"
+                        aria-label="Clear selected text"
+                        onClick={onClearSelection}
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </span>
+                ) : null}
+                {attachedFiles.map(item => {
+                  const isDir = item.kind === "directory";
+                  const display = isDir ? `${item.path.replace(/\/+$/, "")}/` : item.path;
+                  return (
+                    <span
+                      key={`${item.kind ?? "file"}:${item.path}`}
+                      className={`ai-context-chip${isDir ? " ai-context-chip-folder" : ""}`}
+                      title={isDir ? `Folder: ${display}` : display}
+                    >
+                      {isDir ? <Folder aria-hidden="true" /> : <FileText aria-hidden="true" />}
+                      <span>{display}</span>
+                      <button
+                        type="button"
+                        className="ai-context-chip-remove"
+                        aria-label={`Remove ${isDir ? "folder" : "file"} ${display}`}
+                        onClick={() => onRemoveAttachedFile(item.path)}
+                      >
+                        <X aria-hidden="true" />
+                      </button>
+                    </span>
+                  );
+                })}
+                {(() => {
+                  const previewImages: AiPreviewImage[] = attachments
+                    .filter(
+                      (item): item is AiMessageAttachment & { dataBase64: string } =>
+                        item.kind === "image" && Boolean(item.dataBase64)
+                    )
+                    .map(item => ({
+                      id: item.id,
+                      name: item.name,
+                      mimeType: item.mimeType,
+                      src: `data:${item.mimeType};base64,${item.dataBase64}`,
+                      size: item.size
+                    }));
+                  return attachments.map(att =>
+                    att.kind === "image" && att.dataBase64 ? (
+                      <span
+                        key={att.id}
+                        className="ai-attachment-image-chip"
+                        title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                      >
+                        {onPreviewImage ? (
+                          <button
+                            type="button"
+                            className="ai-attachment-thumb-btn"
+                            aria-label={`View image ${att.name}`}
+                            title={`View ${att.name} (${formatAttachmentSize(att.size)})`}
+                            onClick={() => {
+                              const idx = previewImages.findIndex(item => item.id === att.id);
+                              if (idx >= 0) onPreviewImage(previewImages, idx);
+                            }}
+                          >
+                            <img
+                              className="ai-attachment-thumb"
+                              src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                              alt={att.name}
+                              draggable={false}
+                            />
+                          </button>
+                        ) : (
+                          <img
+                            className="ai-attachment-thumb"
+                            src={`data:${att.mimeType};base64,${att.dataBase64}`}
+                            alt={att.name}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="ai-attachment-thumb-remove"
+                          aria-label={`Remove image ${att.name}`}
+                          onClick={() => onRemoveAttachment(att.id)}
+                        >
+                          <X aria-hidden="true" />
+                        </button>
+                      </span>
+                    ) : (
+                      <span
+                        key={att.id}
+                        className="ai-context-chip ai-attachment-file-chip"
+                        title={`${att.name} (${formatAttachmentSize(att.size)})`}
+                      >
+                        <Paperclip aria-hidden="true" />
+                        <span>{att.name}</span>
+                        <span className="ai-attachment-file-size">{formatAttachmentSize(att.size)}</span>
+                        <button
+                          type="button"
+                          className="ai-context-chip-remove"
+                          aria-label={`Remove file ${att.name}`}
+                          onClick={() => onRemoveAttachment(att.id)}
+                        >
+                          <X aria-hidden="true" />
+                        </button>
+                      </span>
+                    )
+                  );
+                })()}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!hasUnavailableAlert && errorCount === 0 ? (
+          <span id="ai-connection-status" className="sr-only">
+            {statusLoading ? "Connecting to Easy LaTeX AI" : "Easy LaTeX AI ready"}
+          </span>
+        ) : null}
+
+        <div className="ai-composer-input-wrap">
+          <textarea
+            ref={textareaRef}
+            aria-label="Message AI"
+            aria-describedby="ai-connection-status"
+            placeholder={placeholder}
+            rows={2}
+            value={draft}
+            onChange={event => handleTextChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+          />
+        </div>
+
+        <div className="ai-composer-footer">
+          <div className="ai-composer-tools">
+            <button
+              type="button"
+              className="ai-composer-icon-btn"
+              aria-label="Attach image or file"
+              title={
+                attachLimitReached
+                  ? `Maximum ${MAX_AI_ATTACHMENTS} attachments per message`
+                  : "Attach images or files (or paste / drag & drop)"
+              }
+              disabled={streaming || processingUpload || attachLimitReached}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Plus aria-hidden="true" />
+            </button>
+
+            {hasAcpAgents ? (
+              <AiAgentModelPopover
+                agents={agents}
+                activeAgentId={selectedAgentId}
+                modelDiscoveries={modelDiscoveries}
+                loading={modelCatalogLoading}
+                selecting={modelSelecting}
+                disabled={streaming || permissionChanging}
+                onSelectModel={onSelectModel}
+                onSetConfigOption={onSetConfigOption}
+                onManageAgents={onOpenSettings ? () => onOpenSettings() : undefined}
+                onOpen={onOpenModelCatalog}
+              />
+            ) : (
+              <span className="ai-model-pill" title="Easy LaTeX AI Provider">
+                <Sparkles aria-hidden="true" />
+                <span>{statusLoading ? "Connecting…" : primaryProvider}</span>
+                {connected && status.available ? <small>{providerBadge}</small> : null}
+              </span>
+            )}
+          </div>
+
+          <div className="ai-composer-actions">
             {showLowQuota ? (
               <span className="ai-quota-pill">
                 {status.remainingDaily} left today
               </span>
             ) : null}
-          </div>
 
-          <div className="ai-composer-actions">
+            {onSetPermissionMode ? (
+              <AiPermissionPopover
+                mode={permissionMode}
+                supportsFullAccess={supportsFullAccess}
+                disabled={streaming || modelSelecting || permissionChanging}
+                onSelect={onSetPermissionMode}
+              />
+            ) : null}
+
             {streaming ? (
               <button
                 className="ai-send-button ai-stop-button"
@@ -437,8 +605,12 @@ export function AiComposer({
                 type="button"
                 aria-label="Send message"
                 disabled={!canSend}
-                title={canSend ? "Send message" : status.available ? "Type a message to send" : "AI service is unavailable"}
-                onClick={onSend}
+                title={canSend ? "Send message (Enter)" : status.available ? "Type a message or attach a file to send" : "AI service is unavailable"}
+                onClick={() => {
+                  setHistoryIndex(-1);
+                  setAttachmentError(null);
+                  onSend();
+                }}
               >
                 <ArrowUp aria-hidden="true" />
               </button>

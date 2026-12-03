@@ -9,6 +9,7 @@ export class SettingsManager {
   private settings: AppSettings;
   private loaded = false;
   private pendingWrite: Promise<void> = Promise.resolve();
+  private readonly listeners = new Set<(settings: AppSettings) => void>();
 
   constructor(
     private readonly filePath: string,
@@ -16,6 +17,7 @@ export class SettingsManager {
   ) {
     this.defaults = {
       compilerEngine: "pdflatex",
+      autoCompile: false,
       projectsDirectory: path.resolve(defaultProjectsDirectory),
       explorerWidth: 232,
       pdfWidth: 520,
@@ -48,10 +50,25 @@ export class SettingsManager {
     return structuredClone(this.settings[key]);
   }
 
+  subscribe(listener: (settings: AppSettings) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChanged(): void {
+    const snapshot = structuredClone(this.settings);
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+
   async set<K extends AppSettingKey>(key: K, value: AppSettings[K]): Promise<AppSettings> {
     await this.load();
     this.settings = this.sanitize({ ...this.settings, [key]: value });
     await this.persist();
+    this.emitChanged();
     return this.all();
   }
 
@@ -75,6 +92,7 @@ export class SettingsManager {
     const compilerEngine = ["pdflatex", "xelatex", "lualatex"].includes(input.compilerEngine) ? input.compilerEngine : "pdflatex";
     return {
       compilerEngine,
+      autoCompile: typeof input.autoCompile === "boolean" ? input.autoCompile : this.defaults.autoCompile,
       collaborationApiUrl: this.apiUrl(input.collaborationApiUrl),
       projectsDirectory: typeof input.projectsDirectory === "string" && path.isAbsolute(input.projectsDirectory)
         ? path.resolve(input.projectsDirectory)

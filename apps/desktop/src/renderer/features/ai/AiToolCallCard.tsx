@@ -1,7 +1,5 @@
 import {
   AlertTriangle,
-  Ban,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleAlert,
@@ -11,6 +9,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { AiToolCallRecord } from "@easy-latex/shared-types";
+import { formatToolActivity, formatToolCallSummary } from "./aiActivityPresentation";
 import { AiDiffView } from "./AiDiffView";
 
 interface Props {
@@ -25,12 +24,10 @@ function StatusIcon({ status }: { status: AiToolCallRecord["status"] }) {
       return <Loader2 className="ai-tool-icon ai-tool-icon-running spin" aria-hidden="true" />;
     case "awaiting-approval":
       return <ShieldAlert className="ai-tool-icon ai-tool-icon-pending" aria-hidden="true" />;
-    case "completed":
-      return <CheckCircle2 className="ai-tool-icon ai-tool-icon-done" aria-hidden="true" />;
-    case "rejected":
-      return <Ban className="ai-tool-icon ai-tool-icon-rejected" aria-hidden="true" />;
     case "error":
       return <CircleAlert className="ai-tool-icon ai-tool-icon-error" aria-hidden="true" />;
+    default:
+      return null;
   }
 }
 
@@ -38,67 +35,113 @@ export function AiToolCallCard({ toolCall, onOpenFile, onOpenPdf }: Props) {
   const [diffOpen, setDiffOpen] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const hasDiff = Boolean(toolCall.diff && toolCall.diff.hunks.length > 0);
-  const canJump = Boolean(onOpenFile && toolCall.targetPath && toolCall.diff?.kind !== "deleted" && toolCall.name !== "delete_path");
+  const formatted = formatToolActivity(toolCall);
+  const canJump = Boolean(
+    onOpenFile &&
+      formatted.filePath &&
+      toolCall.diff?.kind !== "deleted" &&
+      toolCall.name !== "delete_path"
+  );
   const compileInfo = toolCall.compile;
   const compileDiagnostics = compileInfo?.diagnostics ?? [];
   const hasCompileDiagnostics = compileDiagnostics.length > 0;
   const canViewPdf = Boolean(onOpenPdf && compileInfo?.pdfUrl);
+  const fileAccessibleName = formatted.fileName
+    ? `${formatted.fileName}${formatted.fileLine ? `:${formatted.fileLine}` : ""}`
+    : undefined;
+  const showStaticFile = Boolean(
+    !canJump &&
+      formatted.fileName &&
+      !formatted.subject.includes(formatted.fileName)
+  );
 
   return (
     <div className={`ai-tool-card ai-tool-card-${toolCall.status}`}>
       <div className="ai-tool-row">
         <StatusIcon status={toolCall.status} />
-        <span className="ai-tool-summary" title={toolCall.summary}>
-          {toolCall.summary}
-        </span>
 
-        {canJump && toolCall.targetPath ? (
-          <button
-            type="button"
-            className="ai-tool-file-link"
-            onClick={() => onOpenFile?.(toolCall.targetPath!, toolCall.targetLine)}
-            title={`Mở ${toolCall.targetPath}${toolCall.targetLine ? `:${toolCall.targetLine}` : ""}`}
-          >
-            {toolCall.targetPath.split("/").at(-1)}
-            {toolCall.targetLine ? `:${toolCall.targetLine}` : ""}
-          </button>
-        ) : null}
+        <div className="ai-tool-main" title={formatToolCallSummary(toolCall)}>
+          {formatted.verb ? <span className="ai-tool-verb">{formatted.verb}</span> : null}
+          {formatted.subject ? (
+            <span className={formatted.verb ? "ai-tool-subject" : "ai-tool-summary"}>{formatted.subject}</span>
+          ) : null}
 
-        {canViewPdf ? (
-          <button
-            type="button"
-            className="ai-tool-pdf-btn"
-            onClick={onOpenPdf}
-            title="Mở bản xem trước PDF"
-          >
-            <FileText aria-hidden="true" />
-            <span>Xem PDF</span>
-          </button>
-        ) : null}
+          {canJump && formatted.filePath && formatted.fileName ? (
+            <button
+              type="button"
+              className="ai-tool-file-link"
+              aria-label={fileAccessibleName}
+              onClick={() => onOpenFile?.(formatted.filePath!, formatted.fileLine)}
+              title={`Open ${formatted.filePath}${formatted.fileLine ? `:${formatted.fileLine}` : ""}`}
+            >
+              {formatted.fileBadge ? (
+                <span className={`ai-file-badge ai-file-badge-${formatted.fileBadge.tone}`} aria-hidden="true">
+                  {formatted.fileBadge.label}
+                </span>
+              ) : null}
+              <span className="ai-tool-filename">{formatted.fileName}</span>
+              {formatted.fileLine ? (
+                <span className="ai-tool-fileline">line {formatted.fileLine}</span>
+              ) : null}
+            </button>
+          ) : showStaticFile && formatted.fileName ? (
+            <span className="ai-tool-file-static">
+              {formatted.fileBadge ? (
+                <span className={`ai-file-badge ai-file-badge-${formatted.fileBadge.tone}`} aria-hidden="true">
+                  {formatted.fileBadge.label}
+                </span>
+              ) : null}
+              <span className="ai-tool-filename">{formatted.fileName}</span>
+              {formatted.fileLine ? (
+                <span className="ai-tool-fileline">line {formatted.fileLine}</span>
+              ) : null}
+            </span>
+          ) : null}
 
-        {hasCompileDiagnostics ? (
-          <button
-            type="button"
-            className="ai-tool-diff-toggle"
-            aria-expanded={diagOpen}
-            onClick={() => setDiagOpen(prev => !prev)}
-          >
-            {diagOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span>Chi tiết lỗi</span>
-          </button>
-        ) : null}
+          {formatted.statusNote ? (
+            <span className={`ai-tool-note${formatted.isErrorNote ? " ai-tool-note-error" : ""}`}>
+              · {formatted.statusNote}
+            </span>
+          ) : null}
+        </div>
 
-        {hasDiff ? (
-          <button
-            type="button"
-            className="ai-tool-diff-toggle"
-            aria-expanded={diffOpen}
-            onClick={() => setDiffOpen(prev => !prev)}
-          >
-            {diffOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span>Xem Diff</span>
-          </button>
-        ) : null}
+        <div className="ai-tool-actions">
+          {canViewPdf ? (
+            <button
+              type="button"
+              className="ai-tool-pdf-btn"
+              onClick={onOpenPdf}
+              title="Open PDF preview"
+            >
+              <FileText aria-hidden="true" />
+              <span>View PDF</span>
+            </button>
+          ) : null}
+
+          {hasCompileDiagnostics ? (
+            <button
+              type="button"
+              className="ai-tool-diff-toggle"
+              aria-expanded={diagOpen}
+              onClick={() => setDiagOpen(prev => !prev)}
+            >
+              {diagOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <span>Diagnostics</span>
+            </button>
+          ) : null}
+
+          {hasDiff ? (
+            <button
+              type="button"
+              className="ai-tool-diff-toggle"
+              aria-expanded={diffOpen}
+              onClick={() => setDiffOpen(prev => !prev)}
+            >
+              {diffOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <span>View diff</span>
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {toolCall.warnings && toolCall.warnings.length > 0 ? (

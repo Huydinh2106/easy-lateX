@@ -43,12 +43,13 @@ export class TikzPreviewCompiler {
     const filename = 'visual-tikz.tex';
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await writeFile(path.join(outputDirectory, filename), previewDocument(input), { encoding: 'utf8', flag: 'wx' });
+      const targetFile = path.join(outputDirectory, filename);
+      await writeFile(targetFile, previewDocument(input), { encoding: 'utf8', flag: 'wx' });
       timeout = setTimeout(() => void this.compiler.cancel().catch(() => undefined), 45_000);
       const result = await this.compiler.compile({
         workspacePath: input.workspacePath,
         outputDirectory,
-        rootDocument: '/output/' + filename,
+        rootDocument: targetFile,
         engine: input.engine,
         onOutput: () => undefined
       });

@@ -1,4 +1,4 @@
-import type { Diagnostic, LatexEngine } from "@easy-latex/shared-types";
+import type { CompilerRuntimeStatus, Diagnostic, LatexEngine } from "@easy-latex/shared-types";
 
 export interface CompilerRequest {
   workspacePath: string;
@@ -6,6 +6,7 @@ export interface CompilerRequest {
   rootDocument: string;
   engine: LatexEngine;
   onOutput(chunk: string): void;
+  onStatus?(message: string, detail?: string): void;
 }
 
 export interface CompilerOutput {
@@ -18,9 +19,13 @@ export interface CompilerOutput {
   synctexPath?: string;
   errors: Diagnostic[];
   warnings: Diagnostic[];
+  installedPackages?: string[];
+  offlineRequired?: boolean;
+  missingPackages?: string[];
 }
 
 export interface CompilerBackend {
   compile(request: CompilerRequest): Promise<CompilerOutput>;
   cancel(): Promise<boolean>;
+  status?(): Promise<CompilerRuntimeStatus>;
 }

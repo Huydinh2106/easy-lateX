@@ -96,7 +96,6 @@ Một điểm quan trọng khi dùng API miễn phí là mỗi hãng đều áp 
 | **1 (Chính)** | **Google Gemini API** (Google AI Studio Free Tier) | `GeminiAdapter` (Web `fetch` SSE) | Tiếng Việt xuất sắc, ngữ cảnh dài (đọc nhiều tệp `.tex`), **Tool Calling** ổn định, **Vision** tốt (đọc ảnh công thức/đề bài). | Mặc định chính (`gemini-2.5-flash`), dự phòng nội bộ sang `gemini-2.5-flash-lite` khi chạm RPM. |
 | **2 (Dự phòng nhanh)** | **Groq API** (Free Tier) | `OpenAiCompatibleAdapter` | Tốc độ phản hồi cực nhanh, hỗ trợ **Tool Calling** (Llama 3.3 70B / Qwen / Llama 4 Scout). | Dự phòng tức thì khi Gemini chạm giới hạn hoặc cho tác vụ chỉnh sửa nhanh. |
 | **3 (Dự phòng đa dạng)** | **OpenRouter (`:free` models)** *(và tùy chọn **Cerebras** / **Mistral Free**)* | `OpenAiCompatibleAdapter` | Dùng chung 1 adapter chuẩn OpenAI-compatible để gắn bất kỳ model `:free` nào có hỗ trợ tool calling (Qwen, DeepSeek, Llama, Gemma) chỉ bằng biến môi trường. | Dự phòng cấp 3 khi cả Gemini và Groq đều hết quota tạm thời. |
-| *(Tùy chọn nâng cao — ẩn)* | **Ollama cục bộ / BYOK** | `OpenAiCompatibleAdapter` (chạy trực tiếp ở Electron Main) | Miễn phí vô hạn, chạy offline hoàn toàn nếu người dùng đã cài Ollama, hoặc tự nhập key riêng khi cần vượt hạn mức gói miễn phí. | Không hiển thị làm rào cản mặc định; đặt gọn trong mục *Cài đặt nâng cao*. |
 
 > [!IMPORTANT]
 > **Ràng buộc build Supabase Edge ([supabase-build.mjs](../scripts/supabase-build.mjs)):** Bundle Edge Function chỉ cho phép 3 gói ngoài (`pg`, `zod`, `@supabase/supabase-js`) và cấm `node:fs`, `node:child_process`, `fastify`. Do đó, toàn bộ adapter (`GeminiAdapter`, `OpenAiCompatibleAdapter`) sẽ được viết thuần bằng **Web `fetch` + `ReadableStream` SSE** — chạy đồng nhất trên cả Deno (Supabase Edge) lẫn Node.js 22 (dev cục bộ & Electron Main) mà không thêm thư viện nặng.
@@ -208,7 +207,7 @@ Mọi tham số đều kiểm định bằng `zod` và thực thi qua `Workspace
 
 ### 4.2. Thiết kế `AiChatPanel.tsx` (Tuân thủ [DESIGN.md](design/DESIGN.md))
 - **Trạng thái mặc định mở là dùng ngay:** Không hiện thông báo *"Chưa kết nối"* hay form đòi nhập API key. Khi mở dự án, ô nhập liệu **đã bật sẵn sàng** (chỉ hiện thanh nhỏ mời đăng nhập miễn phí nếu server tắt chế độ Guest hoặc khi Guest dùng hết lượt ngày).
-- **Thanh đầu panel:** Chọn cuộc trò chuyện / `+ Cuộc trò chuyện mới`, bộ chuyển chế độ **Thực thi ngay | Duyệt dàn ý | Chỉ hỏi đáp**, biểu tượng bánh răng nhỏ mở `AiSettingsDialog` (chỉnh chính sách duyệt thay đổi, tự động biên dịch, và mục thu gọn *Nâng cao: Dùng API Key riêng / Ollama*).
+- **Thanh đầu panel:** Chọn cuộc trò chuyện / `+ Cuộc trò chuyện mới`, bộ chuyển chế độ **Thực thi ngay | Duyệt dàn ý | Chỉ hỏi đáp**, biểu tượng bánh răng nhỏ mở `AiSettingsDialog` (chỉnh chính sách duyệt thay đổi và tự động biên dịch).
 - **Dòng thời gian tin nhắn (`AiMessageList`):**
   - Render Markdown + toán học bằng `katex` (đã cài sẵn).
   - `AiToolCallCard`: Các dòng hoạt động gọn gàng (`Đọc main.tex`, `Sửa sections/ch1.tex (+15 -3)`, `Biên dịch pdflatex · Thành công`), bấm vào tên tệp nhảy thẳng tới dòng tương ứng trong Editor.
@@ -245,7 +244,6 @@ Mọi tham số đều kiểm định bằng `zod` và thực thi qua `Workspace
 
 ### 5.4. `apps/desktop/src/main/` & `preload/`
 - `services/ai/GatewayLlmProvider.ts` *(mới)*: Gọi `EASY_LATEX_API_URL/ai/turn` (kèm token `AccountManager` nếu đã đăng nhập hoặc `deviceId` cho Guest), đọc SSE stream và hỗ trợ hủy qua `AbortSignal`.
-- `services/ai/DirectLlmProvider.ts` *(mới — tùy chọn nâng cao)*: Kết nối trực tiếp Ollama cục bộ hoặc BYOK key lưu qua `SecureSessionStorage`.
 - `services/ai/AiConfigService.ts` *(mới)*
 - `services/ai/tools/WorkspaceAdapter.ts` *(mới)*: `LocalWorkspaceAdapter` (Giai đoạn 2) & `SharedWorkspaceAdapter` (Giai đoạn 4).
 - `services/ai/tools/LatexToolRegistry.ts` *(mới)*
@@ -293,7 +291,7 @@ Mỗi giai đoạn kết thúc phải vượt qua đầy đủ các cổng kiể
   1. Tích hợp `compile_project` với [CompileManager.ts](../apps/desktop/src/main/services/compiler/CompileManager.ts) (tối đa 3 lần tự sửa/lượt, lọc log gọn, không giật chuyển tab PDF giữa các lần lỗi).
   2. Xây dựng chế độ **Duyệt dàn ý trước** (`AiOutlineCard`) song song với **Thực thi ngay**.
   3. Thêm nút **"Sửa phần này với AI"** từ vùng chọn trong Code và Visual mode, đính kèm `@tệp`, và nút nhanh **"Sửa lỗi biên dịch"**.
-  4. Thêm tùy chọn nâng cao (thu gọn) trong `AiSettingsDialog` cho chính sách duyệt thay đổi, bật/tắt tự biên dịch, và tùy chọn Ollama/BYOK cho người dùng chuyên sâu.
+  4. Thêm tùy chọn chính sách duyệt thay đổi và bật/tắt tự biên dịch trong `AiSettingsDialog`.
 - **Nghiệm thu:** Hoàn thành trọn vẹn luồng tạo báo cáo tiếng Việt từ chữ trong [PRODUCT_SPEC.vi.md](PRODUCT_SPEC.vi.md): tạo bản nháp (ngay hoặc qua duyệt dàn ý), tự biên dịch & tự sửa lỗi LaTeX ra PDF, rút gọn một mục giữ nguyên nội dung ngoài phạm vi, mở chỉnh mượt trên Visual và xuất PDF cuối.
 
 ### Giai đoạn 4: Đầu vào Ảnh (Vision), Dự án ZIP & Dự án Cộng tác (`SharedWorkspace`)

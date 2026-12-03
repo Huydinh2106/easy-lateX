@@ -16,6 +16,14 @@ export interface FileContent {
   size: number;
 }
 
+export interface ImageFileContent {
+  path: string;
+  mimeType: string;
+  dataUrl: string;
+  modifiedAt: number;
+  size: number;
+}
+
 export interface WriteFileInput {
   path: string;
   content: string;
@@ -37,7 +45,23 @@ export interface MoveFileInput {
   targetPath: string;
 }
 
+export type FileChangeKind =
+  | "created"
+  | "changed"
+  | "deleted"
+  | "dir-created"
+  | "dir-deleted"
+  | "renamed"
+  | "rescan";
+
+export interface FileChangeItem {
+  path?: string | undefined;
+  kind: FileChangeKind;
+}
+
 export interface FileChangeEvent {
-  path?: string;
-  kind: "changed" | "renamed" | "rescan";
+  path?: string | undefined;
+  kind: FileChangeKind;
+  changes?: FileChangeItem[] | undefined;
+  source?: "external" | "agent" | "editor" | undefined;
 }

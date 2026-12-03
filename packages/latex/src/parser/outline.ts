@@ -1,3 +1,6 @@
+import { parseVisualDocument } from "./visualDocument";
+import { examZeroArgPartCommands, getExamHeadingSpec, parseExamPreamble, visualExamNumbers } from "./visualExam";
+
 export type OutlineKind = "part" | "chapter" | "section" | "subsection" | "subsubsection";
 
 export interface OutlineItem {
@@ -69,6 +72,26 @@ function locationAt(lineStarts: number[], offset: number): { line: number; colum
   return { line: lineIndex + 1, column: offset - (lineStarts[lineIndex] ?? 0) + 1 };
 }
 
+function cleanSnippet(raw: string, maxLength = 46): string {
+  const text = raw
+    .replace(/%[^\r\n]*/g, " ")
+    .replace(/\\textcolor\*?(?:\[[^\]]*\])?\{[^{}]*\}\s*\{/g, " ")
+    .replace(/\\(?:fontsize)\s*\{[^{}]*\}\s*\{[^{}]*\}/g, " ")
+    .replace(/\\(?:color|hspace\*?|vspace\*?)(?:\[[^\]]*\])?\s*\{[^{}]*\}/g, " ")
+    .replace(/\\(?:noindent|indent|centering|raggedright|raggedleft|bfseries|bf|mdseries|itshape|it|upshape|slshape|scshape|sffamily|rmfamily|ttfamily|selectfont|normalfont|displaystyle|textstyle|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge)\b/g, " ")
+    .replace(/\\(?:textbf|textit|emph|underline|uline|textnormal|textrm|textsf|texttt|MakeUppercase|MakeLowercase)\s*\{/g, "")
+    .replace(/\\\\(?:\[[^\]]*\])?/g, " ")
+    .replace(/[{}]/g, "")
+    .replace(/\$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+const examTitleLinePattern = /^(?:ĐỀ\s+(?:SỐ\s+)?\d+[^\r\n.]*|BÀI\s+KIỂM\s+TRA[^\r\n.]*)/i;
+const examPartLinePattern = /^(?:PHẦN\s+[IVX\d]+(?:\s*[.:–-]\s*[^.\r\n]{1,60})?)/i;
+
 export function parseOutline(source: string, file: string): OutlineItem[] {
   const items: OutlineItem[] = [];
   const masked = maskComments(source);
@@ -102,5 +125,103 @@ export function parseOutline(source: string, file: string): OutlineItem[] {
     });
     pattern.lastIndex = cursor;
   }
+
+  // Enrich outline with math exam structure (exams, parts, questions) when exam constructs exist.
+  const preamble = parseExamPreamble(source);
+  const visual = parseVisualDocument(source, preamble);
+  const hasExamBlocks = visual.blocks.some(
+    (block) => Boolean(block.exam)
+      || (block.kind === "heading" && Boolean(block.command && getExamHeadingSpec(block.command, preamble)))
+      || (block.kind === "protected" && Boolean(block.label && [...examZeroArgPartCommands.values()].includes(block.label)))
+  );
+  if (!hasExamBlocks) return items;
+
+  const seenOffsets = new Set(items.map((item) => item.offset));
+  const examNumbers = visualExamNumbers(source, visual.blocks);
+  let hasSubTopic = false;
+
+  for (const block of visual.blocks) {
+    if (seenOffsets.has(block.from)) continue;
+
+    if (block.kind === "heading" && block.command && getExamHeadingSpec(block.command, preamble)) {
+      const spec = getExamHeadingSpec(block.command, preamble)!;
+      const rawTitle = cleanSnippet(source.slice(block.contentFrom, block.contentTo), 64);
+      const prefix = spec.prefix && !rawTitle.toUpperCase().startsWith(spec.prefix.trim()) ? spec.prefix : "";
+      const title = `${prefix}${rawTitle}`.trim() || block.command;
+      const kind: OutlineKind = spec.level === "part" ? "chapter" : spec.level;
+      if (spec.level === "subsection") hasSubTopic = true;
+      else hasSubTopic = false;
+      const location = locationAt(lineStarts, block.from);
+      items.push({
+        type: kind,
+        title,
+        file,
+        line: location.line,
+        column: location.column,
+        offset: block.from,
+        sourceRange: { start: block.from, end: block.to }
+      });
+      seenOffsets.add(block.from);
+      continue;
+    }
+
+    if (block.kind === "protected" && block.label && [...examZeroArgPartCommands.values()].includes(block.label)) {
+      hasSubTopic = false;
+      const location = locationAt(lineStarts, block.from);
+      items.push({
+        type: "section",
+        title: block.label,
+        file,
+        line: location.line,
+        column: location.column,
+        offset: block.from,
+        sourceRange: { start: block.from, end: block.to }
+      });
+      seenOffsets.add(block.from);
+      continue;
+    }
+
+    if (block.kind === "paragraph") {
+      const cleaned = cleanSnippet(source.slice(block.contentFrom, block.contentTo), 72);
+      const examTitle = examTitleLinePattern.exec(cleaned)?.[0]?.trim();
+      const examPart = !examTitle ? examPartLinePattern.exec(cleaned)?.[0]?.trim() : undefined;
+      if (examTitle || examPart) {
+        hasSubTopic = false;
+        const location = locationAt(lineStarts, block.from);
+        items.push({
+          type: examTitle ? "chapter" : "section",
+          title: examTitle ?? examPart!,
+          file,
+          line: location.line,
+          column: location.column,
+          offset: block.from,
+          sourceRange: { start: block.from, end: block.to }
+        });
+        seenOffsets.add(block.from);
+      }
+      continue;
+    }
+
+    if (block.exam) {
+      const numberLabel = examNumbers.get(block.from);
+      const snippet = cleanSnippet(source.slice(block.exam.stemFrom, block.exam.stemTo), 42);
+      const title = numberLabel
+        ? (snippet ? `${numberLabel} · ${snippet}` : numberLabel)
+        : (snippet || "Câu hỏi");
+      const location = locationAt(lineStarts, block.from);
+      items.push({
+        type: hasSubTopic ? "subsubsection" : "subsection",
+        title,
+        file,
+        line: location.line,
+        column: location.column,
+        offset: block.from,
+        sourceRange: { start: block.from, end: block.to }
+      });
+      seenOffsets.add(block.from);
+    }
+  }
+
+  items.sort((a, b) => a.offset - b.offset);
   return items;
 }

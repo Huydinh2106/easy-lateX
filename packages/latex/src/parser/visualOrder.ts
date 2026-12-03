@@ -1,7 +1,7 @@
 import type { VisualBlock, VisualDocument } from './visualDocument';
 
 const headingLevels = ['part', 'chapter', 'section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
-const standaloneBlocks = new Set(['Table', 'Figure', 'Diagram', 'Equation', 'Equations']);
+const standaloneBlocks = new Set(['Table', 'Figure', 'Diagram', 'Equation', 'Equations', 'Question']);
 
 export interface VisualSection {
   index: number;
@@ -62,7 +62,7 @@ function labelEnd(document: VisualDocument, index: number): number {
 }
 
 export function canMoveVisualBlock(block: VisualBlock): boolean {
-  if (block.container || block.from >= block.to) return false;
+  if (block.container || block.list || block.from >= block.to) return false;
   if (block.kind === 'heading' || block.kind === 'paragraph') return true;
   return block.kind === 'protected' && standaloneBlocks.has(block.label ?? '');
 }
@@ -86,7 +86,7 @@ export function planVisualMove(source: string, document: VisualDocument, index: 
     }
   } else {
     document.blocks.forEach((target, targetIndex) => {
-      if (index === targetIndex || target.kind === 'item' || target.container || target.label === 'Incomplete LaTeX block') return;
+      if (index === targetIndex || target.kind === 'item' || target.list || target.container || target.label === 'Incomplete LaTeX block') return;
       const targetRange = lineRange(source, document, target.from, target.to);
       if (!targetRange) return;
       // Keep standalone labels with the heading or environment they identify.

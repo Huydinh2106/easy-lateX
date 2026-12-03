@@ -91,15 +91,51 @@ function findTabular(text: string): {at: number; end: number; name: string} | nu
   return null;
 }
 
-function columnSpec(spec: string): {columns: Column[]; finalLine: boolean} | null {
+function expandSpecRepeats(spec: string, depth = 0): string | null {
+  if (depth > 4) return null;
+  let result = '';
+  for (let index = 0; index < spec.length; index++) {
+    if (spec[index] === '*') {
+      const countGroup = readGroup(spec, index + 1);
+      const bodyGroup = countGroup && readGroup(spec, countGroup.end);
+      if (!countGroup || !bodyGroup || !/^\d+$/.test(countGroup.raw.trim())) return null;
+      const count = Number(countGroup.raw.trim());
+      if (count < 0 || count > 64) return null;
+      const expandedBody = expandSpecRepeats(bodyGroup.raw, depth + 1);
+      if (expandedBody === null) return null;
+      result += expandedBody.repeat(count);
+      if (result.length > 512) return null;
+      index = bodyGroup.end - 1;
+      continue;
+    }
+    result += spec[index]!;
+  }
+  return result;
+}
+
+function columnSpec(rawSpec: string): {columns: Column[]; finalLine: boolean} | null {
+  const spec = expandSpecRepeats(rawSpec);
+  if (spec === null) return null;
   const columns: Column[] = [];
   let lineBefore = false;
+  let pendingAlign: Alignment | undefined;
   for (let index = 0; index < spec.length; index++) {
     const token = spec[index]!;
     if (/\s/.test(token)) continue;
     if (token === '|') {lineBefore = true; continue;}
+    if (token === '>' || token === '<' || token === '@' || token === '!') {
+      const modifier = readGroup(spec, index + 1);
+      if (!modifier) return null;
+      if (token === '>') {
+        if (/\\centering\b/.test(modifier.raw)) pendingAlign = 'center';
+        else if (/\\raggedleft\b/.test(modifier.raw)) pendingAlign = 'right';
+        else if (/\\raggedright\b/.test(modifier.raw)) pendingAlign = 'left';
+      }
+      index = modifier.end - 1;
+      continue;
+    }
     if (!'lcrXpmb'.includes(token)) return null;
-    const align = token === 'c' ? 'center' : token === 'r' ? 'right' : 'left';
+    const align = pendingAlign ?? (token === 'c' ? 'center' : token === 'r' ? 'right' : 'left');
     let width: string | undefined;
     if ('pmb'.includes(token)) {
       const size = readGroup(spec, index + 1);
@@ -112,6 +148,7 @@ function columnSpec(spec: string): {columns: Column[]; finalLine: boolean} | nul
     }
     columns.push({align, lineBefore, ...(width ? {width} : {})});
     lineBefore = false;
+    pendingAlign = undefined;
     if (columns.length > 64) return null;
   }
   return columns.length ? {columns, finalLine: lineBefore} : null;
@@ -234,7 +271,7 @@ export function parseVisualTable(text: string): VisualTableLayout | null {
       }
       return rows.length ? {
         columns, rows, headerRows, ...(ruleBefore ? {ruleAfter: ruleBefore} : {}),
-        centered: /\\centering\b/.test(text.slice(0, table.at)),
+        centered: /\\centering\b|\\begin\s*\{center\}/.test(text.slice(0, table.at)),
         captionAfter: /\\caption\*?\b/.test(text.slice(closed.end))
       } : null;
     }

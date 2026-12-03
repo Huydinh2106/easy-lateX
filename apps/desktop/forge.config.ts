@@ -3,12 +3,13 @@ import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import path from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { cp, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { normalizeApiUrl } from './src/main/services/account/ApiConfiguration';
 
 const nativeIcon = path.resolve(__dirname, "resources/app-icon");
+const bundledTeXLiveDir = path.resolve(__dirname, "resources/texlive");
 
 let releaseConfiguration=path.resolve(__dirname,'resources/desktop-config.json');
 if(process.env.EASY_LATEX_RELEASE_API_URL){
@@ -20,7 +21,9 @@ if(process.env.EASY_LATEX_RELEASE_API_URL){
 const config: ForgeConfig = {
   packagerConfig: {
     icon: nativeIcon,
-    asar: { unpack: '**/node_modules/onnxruntime-node/bin/**/*' },
+    asar: {
+      unpack: '{**/node_modules/onnxruntime-node/bin/**/*,**/node_modules/@agentclientprotocol/codex-acp/**/*,**/node_modules/@openai/codex/**/*,**/node_modules/@openai/codex-*/**/*}'
+    },
     // Sign after Packager has finalized Info.plist and ASAR integrity. The fuse
     // plugin's early arm64 ad-hoc signature is otherwise invalidated later.
     // Local ad-hoc signing is not a substitute for Developer ID/notarization.
@@ -30,7 +33,14 @@ const config: ForgeConfig = {
           // Hardened runtime requires a shared Developer ID team for dylibs.
           // Ad-hoc local builds have no team; signed releases keep the default.
           optionsForFile: () => ({ hardenedRuntime: false }) },
-    extraResource: [releaseConfiguration,`${nativeIcon}.png`,path.resolve(__dirname,'resources/licenses'),path.join(path.dirname(createRequire(__filename).resolve('dugite/package.json')),'git')],
+    extraResource: [
+      releaseConfiguration,
+      `${nativeIcon}.png`,
+      path.resolve(__dirname, 'resources/licenses'),
+      path.resolve(__dirname, 'resources/guides'),
+      path.join(path.dirname(createRequire(__filename).resolve('dugite/package.json')), 'git'),
+      ...(existsSync(path.join(bundledTeXLiveDir, 'tlpkg', 'texlive.tlpdb')) ? [bundledTeXLiveDir] : [])
+    ],
     executableName: "easy-latex",
     name: "Easy LaTeX"
   },
@@ -53,6 +63,26 @@ const config: ForgeConfig = {
         cp(commonRoot, path.join(modules, 'onnxruntime-common'), {recursive: true}),
         cp(tokenizerRoot, path.join(modules, '@huggingface', 'tokenizers'), {recursive: true})
       ]);
+
+      // Copy bundled Apache-2.0 Codex ACP adapter and platform-specific Codex binary.
+      const codexAcpRoot = path.dirname(resolve.resolve('@agentclientprotocol/codex-acp/package.json'));
+      const codexCliRequire = createRequire(path.join(codexAcpRoot, 'package.json'));
+      const codexCliRoot = path.dirname(codexCliRequire.resolve('@openai/codex/package.json'));
+      const codexPlatformPkg = `@openai/codex-${platform}-${arch}`;
+      const codexCopies: Promise<void>[] = [
+        cp(codexAcpRoot, path.join(modules, '@agentclientprotocol', 'codex-acp'), { recursive: true }),
+        cp(codexCliRoot, path.join(modules, '@openai', 'codex'), { recursive: true })
+      ];
+      try {
+        const codexPlatformRequire = createRequire(path.join(codexCliRoot, 'package.json'));
+        const codexPlatformRoot = path.dirname(codexPlatformRequire.resolve(`${codexPlatformPkg}/package.json`));
+        codexCopies.push(
+          cp(codexPlatformRoot, path.join(modules, '@openai', `codex-${platform}-${arch}`), { recursive: true })
+        );
+      } catch {
+        // Target platform optional dependency not installed on this build host.
+      }
+      await Promise.all(codexCopies);
     }
   },
   makers: [

@@ -1,5 +1,5 @@
 import type { CachedCompileResult, CompileEvent, CompileOptions, CompileResult } from "./CompileResult";
-import type { FileChangeEvent, FileContent, FileEntry, FileMutationResult, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
+import type { FileChangeEvent, FileContent, FileEntry, FileMutationResult, ImageFileContent, MoveFileInput, WriteFileInput, WriteFileResult } from "./FileEntry";
 import type { CachedPdfCoverSource, LatexEngine, OpenProjectResult, Project, RecentProject, SaveProjectCoverInput } from "./Project";
 import type { AppSettingKey, AppSettings, UserSettingKey } from "./Settings";
 
@@ -37,6 +37,38 @@ export type FormulaRecognitionResult =
   | {latex: string}
   | {error: 'model' | 'recognition' | 'busy'};
 
+export interface EditorSyncSnapshot {
+  workspacePath?: string | undefined;
+  activeDocument?: {
+    path: string;
+    content: string;
+    dirty: boolean;
+    modifiedAt?: number | undefined;
+    cursorLine?: number | undefined;
+    cursorColumn?: number | undefined;
+  } | undefined;
+  openDocuments: Array<{
+    path: string;
+    content: string;
+    dirty: boolean;
+    modifiedAt?: number | undefined;
+    cursorLine?: number | undefined;
+    cursorColumn?: number | undefined;
+  }>;
+  selection?: {
+    path: string;
+    startLine: number;
+    endLine: number;
+    text: string;
+    sourceMode?: "code" | "visual" | undefined;
+  } | undefined;
+  pdf: {
+    pdfUrl?: string | undefined;
+    currentPage: number;
+    pageCount: number;
+  };
+}
+
 export interface DesktopApi {
   auth: {
     state(): Promise<import("./Collaboration").AccountState>;
@@ -64,6 +96,7 @@ export interface DesktopApi {
   file: {
     list(): Promise<FileEntry[]>;
     read(path: string): Promise<FileContent>;
+    readImage(path: string): Promise<ImageFileContent>;
     write(input: WriteFileInput): Promise<WriteFileResult>;
     create(path: string): Promise<WriteFileResult>;
     createDirectory(path: string): Promise<FileMutationResult>;
@@ -86,6 +119,7 @@ export interface DesktopApi {
   };
   visual: {
     readImage(workspacePath: string, file: string): Promise<string>;
+    readPdf?(workspacePath: string, file: string): Promise<Uint8Array>;
     previewTikz(input: { workspacePath: string; engine: LatexEngine; preamble: string; source: string }): Promise<Uint8Array>;
   };
   synctex: {
@@ -96,9 +130,14 @@ export interface DesktopApi {
     status(): Promise<GitStatus>;
   };
   ai: import("./AiAgent").AiDesktopApi;
+  editor?: {
+    syncState(snapshot: EditorSyncSnapshot): Promise<void>;
+    onNavigatePdf(callback: (event: { page: number }) => void): () => void;
+  };
   settings: {
     all(): Promise<AppSettings>;
     get<K extends AppSettingKey>(key: K): Promise<AppSettings[K]>;
     set<K extends UserSettingKey>(key: K, value: AppSettings[K]): Promise<AppSettings>;
+    onChanged?(callback: (settings: AppSettings) => void): () => void;
   };
 }

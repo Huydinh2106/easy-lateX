@@ -1,26 +1,33 @@
 import {
-  AtSign,
   Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Copy,
   FileDiff,
   FileText,
+  Folder,
   LogIn,
+  Maximize2,
+  Paperclip,
   RotateCcw,
   Sparkles
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AiChatMessage,
   AiCompileToolInfo,
   AiOutlineDecisionInput,
   AiTurnCheckpoint
 } from "@easy-latex/shared-types";
-import { renderMath } from "../editor/visual/mathPreview";
+import {
+  buildActivityHeadline,
+  filterVisibleToolCalls,
+  formatActivityDuration
+} from "./aiActivityPresentation";
 import { AiApprovalCard } from "./AiApprovalCard";
 import { AiDiffView } from "./AiDiffView";
+import { AiImageLightbox, type AiPreviewImage } from "./AiImageLightbox";
+import { AiMarkdown } from "./AiMarkdown";
 import { AiOutlineCard } from "./AiOutlineCard";
 import { AiToolCallCard } from "./AiToolCallCard";
 
@@ -28,218 +35,16 @@ interface Props {
   messages: AiChatMessage[];
   streaming?: boolean | undefined;
   revertingTurnId?: string | null | undefined;
+  acceptingTurnId?: string | null | undefined;
+  acceptedTurnIds?: string[] | undefined;
   onSignIn?: (() => void) | undefined;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
   onOpenPdf?: (() => void) | undefined;
-  onResolveApproval?: ((approvalId: string, approved: boolean) => void) | undefined;
+  onPreviewImage?: ((images: AiPreviewImage[], index: number) => void) | undefined;
+  onResolveApproval?: ((approvalId: string, approved: boolean, optionId?: string) => void) | undefined;
   onResolveOutline?: ((decision: AiOutlineDecisionInput) => void) | undefined;
   onRevertCheckpoint?: ((turnId: string, messageId: string) => void) | undefined;
-}
-
-type MarkdownBlock =
-  | { type: "code"; language: string; content: string }
-  | { type: "math"; content: string }
-  | { type: "heading"; level: number; content: string }
-  | { type: "list"; ordered: boolean; items: string[] }
-  | { type: "paragraph"; content: string };
-
-function parseMarkdownBlocks(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
-  let index = 0;
-
-  while (index < lines.length) {
-    const line = lines[index] ?? "";
-
-    if (/^\s*```/.test(line)) {
-      const language = line.replace(/^\s*```/, "").trim();
-      const codeLines: string[] = [];
-      index++;
-      while (index < lines.length && !/^\s*```\s*$/.test(lines[index] ?? "")) {
-        codeLines.push(lines[index] ?? "");
-        index++;
-      }
-      if (index < lines.length) index++;
-      blocks.push({ type: "code", language, content: codeLines.join("\n") });
-      continue;
-    }
-
-    if (/^\s*\$\$\s*$/.test(line)) {
-      const mathLines: string[] = [];
-      index++;
-      while (index < lines.length && !/^\s*\$\$\s*$/.test(lines[index] ?? "")) {
-        mathLines.push(lines[index] ?? "");
-        index++;
-      }
-      if (index < lines.length) index++;
-      blocks.push({ type: "math", content: `$$${mathLines.join("\n")}$$` });
-      continue;
-    }
-
-    if (/^\s*$/.test(line)) {
-      index++;
-      continue;
-    }
-
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim());
-    if (headingMatch) {
-      blocks.push({ type: "heading", level: headingMatch[1]!.length, content: headingMatch[2]! });
-      index++;
-      continue;
-    }
-
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: string[] = [];
-      while (index < lines.length && /^\s*[-*+]\s+/.test(lines[index] ?? "")) {
-        items.push((lines[index] ?? "").replace(/^\s*[-*+]\s+/, ""));
-        index++;
-      }
-      blocks.push({ type: "list", ordered: false, items });
-      continue;
-    }
-
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      while (index < lines.length && /^\s*\d+\.\s+/.test(lines[index] ?? "")) {
-        items.push((lines[index] ?? "").replace(/^\s*\d+\.\s+/, ""));
-        index++;
-      }
-      blocks.push({ type: "list", ordered: true, items });
-      continue;
-    }
-
-    const paragraphLines: string[] = [];
-    while (
-      index < lines.length &&
-      !/^\s*$/.test(lines[index] ?? "") &&
-      !/^\s*```/.test(lines[index] ?? "") &&
-      !/^\s*\$\$\s*$/.test(lines[index] ?? "") &&
-      !/^(#{1,4})\s+/.test((lines[index] ?? "").trim()) &&
-      !/^\s*[-*+]\s+/.test(lines[index] ?? "") &&
-      !/^\s*\d+\.\s+/.test(lines[index] ?? "")
-    ) {
-      paragraphLines.push(lines[index] ?? "");
-      index++;
-    }
-    if (paragraphLines.length > 0) {
-      blocks.push({ type: "paragraph", content: paragraphLines.join("\n") });
-    }
-  }
-
-  return blocks;
-}
-
-function MathSpan({ source, display = false }: { source: string; display?: boolean }) {
-  const hostRef = useRef<HTMLSpanElement>(null);
-  const [rendered, setRendered] = useState(false);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    setRendered(renderMath(host, source, display));
-  }, [source, display]);
-
-  return (
-    <span className={display ? "ai-math-display" : "ai-math-inline"}>
-      <span ref={hostRef} hidden={!rendered} />
-      {!rendered ? <code className="ai-inline-code">{source}</code> : null}
-    </span>
-  );
-}
-
-function renderInline(text: string): ReactNode[] {
-  const tokens: ReactNode[] = [];
-  const pattern = /(`[^`\n]+`|\$\$[^$\n]+\$\$|\$[^$\n]+\$|\\\([^)]+\\\)|\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push(<Fragment key={key++}>{text.slice(lastIndex, match.index)}</Fragment>);
-    }
-    const token = match[0];
-    if (token.startsWith("`") && token.endsWith("`")) {
-      tokens.push(<code key={key++} className="ai-inline-code">{token.slice(1, -1)}</code>);
-    } else if (token.startsWith("$$") || token.startsWith("$") || token.startsWith("\\(")) {
-      tokens.push(<MathSpan key={key++} source={token} display={token.startsWith("$$")} />);
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      tokens.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("*") && token.endsWith("*")) {
-      tokens.push(<em key={key++}>{token.slice(1, -1)}</em>);
-    } else {
-      tokens.push(<Fragment key={key++}>{token}</Fragment>);
-    }
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) {
-    tokens.push(<Fragment key={key++}>{text.slice(lastIndex)}</Fragment>);
-  }
-  return tokens;
-}
-
-function CodeBlock({ language, content }: { language: string; content: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const copy = () => {
-    void navigator.clipboard?.writeText(content).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    }).catch(() => undefined);
-  };
-
-  return (
-    <div className="ai-code-block">
-      <div className="ai-code-header">
-        <span>{language || "latex"}</span>
-        <button type="button" className="ai-code-copy" onClick={copy} aria-label="Copy code">
-          {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
-      </div>
-      <pre><code>{content}</code></pre>
-    </div>
-  );
-}
-
-function MarkdownContent({ content }: { content: string }) {
-  const blocks = parseMarkdownBlocks(content);
-  return (
-    <div className="ai-markdown">
-      {blocks.map((block, index) => {
-        if (block.type === "code") {
-          return <CodeBlock key={index} language={block.language} content={block.content} />;
-        }
-        if (block.type === "math") {
-          return <MathSpan key={index} source={block.content} display />;
-        }
-        if (block.type === "heading") {
-          return <p key={index} className={`ai-heading ai-heading-${block.level}`}>{renderInline(block.content)}</p>;
-        }
-        if (block.type === "list") {
-          const Tag = block.ordered ? "ol" : "ul";
-          return (
-            <Tag key={index} className="ai-list">
-              {block.items.map((item, itemIndex) => (
-                <li key={itemIndex}>{renderInline(item)}</li>
-              ))}
-            </Tag>
-          );
-        }
-        return (
-          <p key={index} className="ai-paragraph">
-            {block.content.split("\n").map((line, lineIndex, all) => (
-              <Fragment key={lineIndex}>
-                {renderInline(line)}
-                {lineIndex < all.length - 1 ? <br /> : null}
-              </Fragment>
-            ))}
-          </p>
-        );
-      })}
-    </div>
-  );
+  onAcceptCheckpoint?: ((turnId: string) => void) | undefined;
 }
 
 function TurnCheckpointSummary({
@@ -248,18 +53,24 @@ function TurnCheckpointSummary({
   messageId,
   streaming,
   reverting,
+  accepting,
+  accepted,
   onOpenFile,
   onOpenPdf,
-  onRevert
+  onRevert,
+  onAccept
 }: {
   checkpoint: AiTurnCheckpoint;
   compileSummary?: AiCompileToolInfo | undefined;
   messageId: string;
   streaming: boolean;
   reverting: boolean;
+  accepting: boolean;
+  accepted: boolean;
   onOpenFile?: ((path: string, line?: number) => void) | undefined;
   onOpenPdf?: (() => void) | undefined;
   onRevert?: ((turnId: string, messageId: string) => void) | undefined;
+  onAccept?: ((turnId: string) => void) | undefined;
 }) {
   const [showDiffs, setShowDiffs] = useState(false);
   const diffs = checkpoint.changes.map(change => change.diff).filter((item): item is NonNullable<typeof item> => Boolean(item));
@@ -269,8 +80,8 @@ function TurnCheckpointSummary({
   const canViewPdf = Boolean(onOpenPdf && compileSummary?.pdfUrl && !isReverted);
 
   const label = checkpoint.changes.length > 0
-    ? `Đã thay đổi ${checkpoint.changes.length} tệp`
-    : "Đã cập nhật cấu hình dự án";
+    ? `Changed ${checkpoint.changes.length} ${checkpoint.changes.length === 1 ? "file" : "files"}`
+    : "Updated project configuration";
 
   return (
     <div className={`ai-checkpoint-bar${isReverted ? " ai-checkpoint-reverted" : ""}`}>
@@ -289,7 +100,7 @@ function TurnCheckpointSummary({
               onClick={onOpenPdf}
             >
               <FileText aria-hidden="true" />
-              <span>Xem PDF</span>
+              <span>View PDF</span>
             </button>
           ) : null}
           {diffs.length > 0 ? (
@@ -300,12 +111,27 @@ function TurnCheckpointSummary({
               onClick={() => setShowDiffs(prev => !prev)}
             >
               {showDiffs ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-              <span>{showDiffs ? "Ẩn Diff" : "Xem Diff"}</span>
+              <span>{showDiffs ? "Hide diff" : "View diff"}</span>
             </button>
+          ) : null}
+          {onAccept && !isReverted ? (
+            accepted ? (
+              <span className="ai-checkpoint-accepted-badge">Accepted</span>
+            ) : (
+              <button
+                type="button"
+                className="ai-checkpoint-action"
+                disabled={streaming || reverting || accepting}
+                onClick={() => onAccept(checkpoint.turnId)}
+              >
+                <Check aria-hidden="true" />
+                <span>{accepting ? "Saving…" : "Accept"}</span>
+              </button>
+            )
           ) : null}
           {onRevert ? (
             isReverted ? (
-              <span className="ai-checkpoint-reverted-badge">Đã hoàn tác</span>
+              <span className="ai-checkpoint-reverted-badge">Reverted</span>
             ) : (
               <button
                 type="button"
@@ -314,7 +140,7 @@ function TurnCheckpointSummary({
                 onClick={() => onRevert(checkpoint.turnId, messageId)}
               >
                 <RotateCcw aria-hidden="true" />
-                <span>{reverting ? "Đang hoàn tác…" : "Hoàn tác lượt này"}</span>
+                <span>{reverting ? "Reverting…" : "Undo turn"}</span>
               </button>
             )
           ) : null}
@@ -332,7 +158,7 @@ function TurnCheckpointSummary({
                 type="button"
                 className={`ai-checkpoint-file ai-checkpoint-file-${change.kind}`}
                 onClick={() => onOpenFile?.(change.path, change.diff?.hunks[0]?.newStart ?? 1)}
-                title={`Mở ${change.path}`}
+                title={`Open ${change.path}`}
               >
                 <span>{text}</span>
               </button>
@@ -359,19 +185,145 @@ function TurnCheckpointSummary({
   );
 }
 
+function TurnActivityDrawer({
+  message,
+  onOpenFile,
+  onOpenPdf
+}: {
+  message: AiChatMessage;
+  onOpenFile?: ((path: string, line?: number) => void) | undefined;
+  onOpenPdf?: (() => void) | undefined;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const isStreaming = message.status === "streaming";
+  const hasThinking = Boolean(message.thinking?.trim());
+  const plan = message.plan ?? [];
+  const toolCalls = filterVisibleToolCalls(message.toolCalls ?? []);
+  const hasDetails = hasThinking || plan.length > 0 || toolCalls.length > 0;
+  const hasReply = message.content.trim().length > 0;
+
+  const startRef = useRef<number | null>(null);
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isStreaming) return undefined;
+    if (startRef.current === null) {
+      const parsed = Date.parse(message.createdAt);
+      const now = Date.now();
+      startRef.current = Number.isFinite(parsed) && parsed <= now && now - parsed < 3_600_000 ? parsed : now;
+    }
+    const tick = () => {
+      if (startRef.current !== null) {
+        setLiveElapsedMs(Math.max(0, Date.now() - startRef.current));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [isStreaming, message.createdAt]);
+
+  if (!hasDetails && (!isStreaming || hasReply || Boolean(message.outline))) {
+    return null;
+  }
+
+  const headline = buildActivityHeadline(message, isStreaming);
+  const durationLabel = formatActivityDuration(
+    message.durationMs ?? (isStreaming ? liveElapsedMs : liveElapsedMs > 0 ? liveElapsedMs : undefined)
+  );
+
+  if (!hasDetails) {
+    return (
+      <div className="ai-activity is-streaming">
+        <div className="ai-activity-status" role="status">
+          <span className="ai-activity-label">{headline}</span>
+          {durationLabel ? <span className="ai-activity-duration">{durationLabel}</span> : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`ai-activity${expanded ? " is-expanded" : ""}${isStreaming ? " is-streaming" : ""}`}>
+      <button
+        type="button"
+        className="ai-activity-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(prev => !prev)}
+      >
+        <span className="ai-activity-label">{headline}</span>
+        {durationLabel ? <span className="ai-activity-duration">{durationLabel}</span> : null}
+        <span className="ai-activity-chevron" aria-hidden="true">
+          {expanded ? <ChevronDown /> : <ChevronRight />}
+        </span>
+      </button>
+
+      {expanded ? (
+        <div className="ai-activity-body" role="region" aria-label="Agent activity details">
+          {toolCalls.length > 0 ? (
+            <div className="ai-tool-list" aria-label="Agent workspace actions">
+              {toolCalls.map(toolCall => (
+                <AiToolCallCard
+                  key={toolCall.id}
+                  toolCall={toolCall}
+                  onOpenFile={onOpenFile}
+                  onOpenPdf={onOpenPdf}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          {plan.length > 0 ? (
+            <div className="ai-plan-card" aria-label="Agent plan">
+              <div className="ai-plan-title">Plan</div>
+              <ul className="ai-plan-list">
+                {plan.map((entry, idx) => (
+                  <li key={entry.id ?? idx} className={`ai-plan-item ai-plan-status-${entry.status}`}>
+                    <span className="ai-plan-dot" aria-hidden="true" />
+                    <span>{entry.content}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {hasThinking && message.thinking ? (
+            <details className="ai-thinking-block">
+              <summary>Reasoning</summary>
+              <pre className="ai-thinking-content">{message.thinking}</pre>
+            </details>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function AiMessageList({
   messages,
   streaming = false,
   revertingTurnId = null,
+  acceptingTurnId = null,
+  acceptedTurnIds = [],
   onSignIn,
   onOpenFile,
   onOpenPdf,
+  onPreviewImage,
   onResolveApproval,
   onResolveOutline,
-  onRevertCheckpoint
+  onRevertCheckpoint,
+  onAcceptCheckpoint
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  const [localPreview, setLocalPreview] = useState<{ images: AiPreviewImage[]; index: number } | null>(null);
+
+  const openImagePreview = (images: AiPreviewImage[], index: number) => {
+    if (onPreviewImage) {
+      onPreviewImage(images, index);
+    } else {
+      setLocalPreview({ images, index });
+    }
+  };
 
   const handleScroll = () => {
     const node = containerRef.current;
@@ -400,7 +352,10 @@ export function AiMessageList({
         const hasCheckpointBar = Boolean(
           message.checkpoint && (message.checkpoint.changes.length > 0 || message.checkpoint.configChanged)
         );
-        const showStandalonePdfBar = !hasCheckpointBar && Boolean(onOpenPdf && message.compileSummary?.pdfUrl);
+        const effectiveCompileSummary =
+          message.compileSummary ??
+          [...(message.toolCalls ?? [])].reverse().find(tc => tc.compile?.pdfUrl)?.compile;
+        const showStandalonePdfBar = !hasCheckpointBar && Boolean(onOpenPdf && effectiveCompileSummary?.pdfUrl);
 
         return (
           <article
@@ -409,38 +364,86 @@ export function AiMessageList({
           >
             {message.role === "user" ? (
               <>
-                {(message.selectionLabel || (message.attachedFiles && message.attachedFiles.length > 0)) ? (
-                  <div className="ai-user-context-tags">
-                    {message.selectionLabel ? (
-                      <span className="ai-user-context-tag">
-                        <Sparkles aria-hidden="true" />
-                        <span>{message.selectionLabel}</span>
-                      </span>
-                    ) : null}
-                    {message.attachedFiles?.map(file => (
-                      <span key={file} className="ai-user-context-tag">
-                        <AtSign aria-hidden="true" />
-                        <span>{file}</span>
-                      </span>
-                    ))}
-                  </div>
+                {(() => {
+                  const userImages = (message.attachments ?? []).filter(
+                    (att): att is NonNullable<typeof message.attachments>[number] & { dataBase64: string } =>
+                      att.kind === "image" && Boolean(att.dataBase64)
+                  );
+                  const previewItems: AiPreviewImage[] = userImages.map(img => ({
+                    id: img.id,
+                    name: img.name,
+                    mimeType: img.mimeType,
+                    src: `data:${img.mimeType};base64,${img.dataBase64}`,
+                    size: img.size
+                  }));
+                  const userFiles = (message.attachments ?? []).filter(att => att.kind === "file");
+                  const hasTags = Boolean(
+                    message.selectionLabel ||
+                      (message.attachedFiles && message.attachedFiles.length > 0) ||
+                      userFiles.length > 0
+                  );
+                  return (
+                    <>
+                      {previewItems.length > 0 ? (
+                        <div className="ai-user-image-grid" aria-label="Attached images">
+                          {previewItems.map((img, index) => (
+                            <button
+                              key={img.id}
+                              type="button"
+                              className="ai-user-image-btn"
+                              aria-label={`View image ${img.name}`}
+                              title={`View ${img.name}`}
+                              onClick={() => openImagePreview(previewItems, index)}
+                            >
+                              <img
+                                className="ai-user-image-thumb"
+                                src={img.src}
+                                alt={img.name}
+                                draggable={false}
+                              />
+                              <span className="ai-user-image-zoom-hint" aria-hidden="true">
+                                <Maximize2 />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                      {hasTags ? (
+                        <div className="ai-user-context-tags">
+                          {message.selectionLabel ? (
+                            <span className="ai-user-context-tag">
+                              <Sparkles aria-hidden="true" />
+                              <span>{message.selectionLabel}</span>
+                            </span>
+                          ) : null}
+                          {message.attachedFiles?.map(file => (
+                            <span key={file} className="ai-user-context-tag">
+                              {file.endsWith("/") ? <Folder aria-hidden="true" /> : <FileText aria-hidden="true" />}
+                              <span>{file}</span>
+                            </span>
+                          ))}
+                          {userFiles.map(file => (
+                            <span key={file.id} className="ai-user-context-tag">
+                              <Paperclip aria-hidden="true" />
+                              <span>{file.name}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
+                {message.content.trim().length > 0 ? (
+                  <div className="ai-message-bubble">{message.content}</div>
                 ) : null}
-                <div className="ai-message-bubble">{message.content}</div>
               </>
             ) : (
               <div className="ai-message-body">
-                {message.toolCalls && message.toolCalls.length > 0 ? (
-                  <div className="ai-tool-list" aria-label="Agent workspace actions">
-                    {message.toolCalls.map(toolCall => (
-                      <AiToolCallCard
-                        key={toolCall.id}
-                        toolCall={toolCall}
-                        onOpenFile={onOpenFile}
-                        onOpenPdf={onOpenPdf}
-                      />
-                    ))}
-                  </div>
-                ) : null}
+                <TurnActivityDrawer
+                  message={message}
+                  onOpenFile={onOpenFile}
+                  onOpenPdf={onOpenPdf}
+                />
 
                 {message.outline ? (
                   <div className="ai-approval-list">
@@ -457,7 +460,7 @@ export function AiMessageList({
                       <AiApprovalCard
                         key={approval.id}
                         approval={approval}
-                        onDecision={(approvalId, approved) => onResolveApproval?.(approvalId, approved)}
+                        onDecision={(approvalId, approved, optionId) => onResolveApproval?.(approvalId, approved, optionId)}
                         onOpenFile={onOpenFile}
                       />
                     ))}
@@ -465,21 +468,22 @@ export function AiMessageList({
                 ) : null}
 
                 {message.content ? (
-                  <MarkdownContent content={message.content} />
-                ) : message.status === "streaming" && (!message.toolCalls || message.toolCalls.length === 0) && !message.outline ? (
-                  <p className="ai-thinking" role="status">Thinking…</p>
+                  <AiMarkdown content={message.content} streaming={message.status === "streaming"} />
                 ) : null}
 
                 {hasCheckpointBar && message.checkpoint ? (
                   <TurnCheckpointSummary
                     checkpoint={message.checkpoint}
-                    compileSummary={message.compileSummary}
+                    compileSummary={effectiveCompileSummary}
                     messageId={message.id}
                     streaming={streaming}
                     reverting={revertingTurnId === message.checkpoint.turnId}
+                    accepting={acceptingTurnId === message.checkpoint.turnId}
+                    accepted={acceptedTurnIds.includes(message.checkpoint.turnId)}
                     onOpenFile={onOpenFile}
                     onOpenPdf={onOpenPdf}
                     onRevert={onRevertCheckpoint}
+                    onAccept={onAcceptCheckpoint}
                   />
                 ) : showStandalonePdfBar ? (
                   <div className="ai-checkpoint-bar">
@@ -487,9 +491,9 @@ export function AiMessageList({
                       <div className="ai-checkpoint-summary">
                         <FileText aria-hidden="true" />
                         <span>
-                          {message.compileSummary?.success
-                            ? `PDF đã sẵn sàng (${message.compileSummary.engine})`
-                            : `PDF được tạo kèm ${message.compileSummary?.errorCount ?? 0} lỗi`}
+                          {effectiveCompileSummary?.success
+                            ? `PDF ready (${effectiveCompileSummary.engine})`
+                            : `PDF built with ${effectiveCompileSummary?.errorCount ?? 0} ${(effectiveCompileSummary?.errorCount ?? 0) === 1 ? "error" : "errors"}`}
                         </span>
                       </div>
                       <button
@@ -498,7 +502,7 @@ export function AiMessageList({
                         onClick={onOpenPdf}
                       >
                         <FileText aria-hidden="true" />
-                        <span>Xem PDF</span>
+                        <span>View PDF</span>
                       </button>
                     </div>
                   </div>
@@ -519,16 +523,24 @@ export function AiMessageList({
                   </div>
                 ) : null}
 
-                <footer className="ai-message-meta">
-                  {message.status === "streaming" ? <span>Generating…</span> : null}
-                  {message.status === "cancelled" ? <span>Stopped</span> : null}
-                  {message.providerLabel ? <span>{message.providerLabel}</span> : null}
-                </footer>
+                {message.status === "cancelled" || message.providerLabel ? (
+                  <footer className="ai-message-meta">
+                    {message.status === "cancelled" ? <span>Stopped</span> : null}
+                    {message.providerLabel ? <span>{message.providerLabel}</span> : null}
+                  </footer>
+                ) : null}
               </div>
             )}
           </article>
         );
       })}
+      {!onPreviewImage && localPreview ? (
+        <AiImageLightbox
+          images={localPreview.images}
+          initialIndex={localPreview.index}
+          onClose={() => setLocalPreview(null)}
+        />
+      ) : null}
     </div>
   );
 }

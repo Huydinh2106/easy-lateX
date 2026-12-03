@@ -6,6 +6,7 @@ interface MenuAction {
   run(): void;
   disabled?: boolean;
   checked?: boolean;
+  role?: "menuitem" | "menuitemradio" | "menuitemcheckbox";
 }
 
 interface WorkspaceMenu {
@@ -62,7 +63,7 @@ export function WorkspaceMenus({ menus }: { menus: WorkspaceMenu[] }) {
   };
 
   const renderAction = (action: MenuAction, triggerId: string) => (
-    <button key={action.label} type="button" role={action.checked === undefined ? "menuitem" : "menuitemradio"}
+    <button key={action.label} type="button" role={action.role ?? (action.checked === undefined ? "menuitem" : "menuitemradio")}
       aria-checked={action.checked} tabIndex={-1} disabled={action.disabled} onClick={() => {
         document.getElementById(triggerId)?.focus();
         setOpen(null);

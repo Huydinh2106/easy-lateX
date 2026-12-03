@@ -14,9 +14,9 @@ interface Props {
 }
 
 const LEVEL_LABELS: Record<AiOutlineSectionLevel, string> = {
-  chapter: "Chương",
-  section: "Mục lớn",
-  subsection: "Tiểu mục"
+  chapter: "Chapter",
+  section: "Section",
+  subsection: "Subsection"
 };
 
 export function AiOutlineCard({ outline, onDecision }: Props) {
@@ -97,22 +97,22 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
   return (
     <section
       className={`ai-outline-card ai-outline-status-${outline.status}`}
-      aria-label={`Dàn ý đề xuất: ${outline.title}`}
+      aria-label={`Proposed outline: ${outline.title}`}
     >
       <div className="ai-outline-header">
         <span className="ai-outline-icon" aria-hidden="true">
           <ListTree />
         </span>
         <div className="ai-outline-heading">
-          <span className="ai-outline-kicker">Dàn ý đề xuất</span>
+          <span className="ai-outline-kicker">Proposed outline</span>
           {isPending ? (
             <input
               type="text"
               className="ai-outline-title-input"
-              aria-label="Tiêu đề tài liệu"
+              aria-label="Document title"
               value={title}
               onChange={event => setTitle(event.target.value)}
-              placeholder="Nhập tiêu đề báo cáo…"
+              placeholder="Enter document title…"
             />
           ) : (
             <strong className="ai-outline-title-text">{outline.title}</strong>
@@ -120,7 +120,7 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
         </div>
         {!isPending ? (
           <span className={`ai-approval-result ai-approval-result-${outline.status}`}>
-            {outline.status === "approved" ? "Đã duyệt" : "Đã hủy"}
+            {outline.status === "approved" ? "Approved" : "Cancelled"}
           </span>
         ) : null}
       </div>
@@ -128,20 +128,20 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
       {isPending ? (
         <div className="ai-outline-meta-row">
           <label className="ai-outline-engine-label">
-            <span>Trình biên dịch</span>
+            <span>Compiler engine</span>
             <select
-              aria-label="Trình biên dịch đề xuất"
+              aria-label="Suggested compiler engine"
               value={engine}
               onChange={event => setEngine(event.target.value as LatexEngine | "")}
             >
-              <option value="">Giữ mặc định</option>
+              <option value="">Keep default</option>
               <option value="pdflatex">pdfLaTeX</option>
               <option value="xelatex">XeLaTeX</option>
               <option value="lualatex">LuaLaTeX</option>
             </select>
           </label>
           {outline.targetFiles && outline.targetFiles.length > 0 ? (
-            <div className="ai-outline-files" aria-label="Tệp dự kiến">
+            <div className="ai-outline-files" aria-label="Target files">
               {outline.targetFiles.map(file => (
                 <span key={file} className="ai-outline-file-chip">
                   <FileText aria-hidden="true" />
@@ -185,7 +185,7 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
                 <div className="ai-outline-section-top">
                   <select
                     className="ai-outline-level-select"
-                    aria-label={`Cấp mục ${index + 1}`}
+                    aria-label={`Section ${index + 1} level`}
                     value={section.level}
                     onChange={event => updateSection(index, { level: event.target.value as AiOutlineSectionLevel })}
                   >
@@ -196,17 +196,17 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
                   <input
                     type="text"
                     className="ai-outline-section-title"
-                    aria-label={`Tên mục ${index + 1}`}
+                    aria-label={`Section ${index + 1} title`}
                     value={section.title}
                     onChange={event => updateSection(index, { title: event.target.value })}
-                    placeholder="Tên đề mục…"
+                    placeholder="Section title…"
                   />
                   <div className="ai-outline-section-controls">
                     <button
                       type="button"
                       className="ai-outline-icon-btn"
-                      aria-label={`Đưa mục ${index + 1} lên trên`}
-                      title="Lên trên"
+                      aria-label={`Move section ${index + 1} up`}
+                      title="Move up"
                       disabled={index === 0}
                       onClick={() => moveSection(index, -1)}
                     >
@@ -215,8 +215,8 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
                     <button
                       type="button"
                       className="ai-outline-icon-btn"
-                      aria-label={`Đưa mục ${index + 1} xuống dưới`}
-                      title="Xuống dưới"
+                      aria-label={`Move section ${index + 1} down`}
+                      title="Move down"
                       disabled={index === sections.length - 1}
                       onClick={() => moveSection(index, 1)}
                     >
@@ -225,8 +225,8 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
                     <button
                       type="button"
                       className="ai-outline-icon-btn ai-outline-icon-danger"
-                      aria-label={`Xóa mục ${index + 1}`}
-                      title="Xóa mục"
+                      aria-label={`Remove section ${index + 1}`}
+                      title="Remove section"
                       disabled={sections.length <= 1}
                       onClick={() => removeSection(index)}
                     >
@@ -237,10 +237,10 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
                 <input
                   type="text"
                   className="ai-outline-section-notes"
-                  aria-label={`Ghi chú mục ${index + 1}`}
+                  aria-label={`Section ${index + 1} notes`}
                   value={section.notes ?? ""}
                   onChange={event => updateSection(index, { notes: event.target.value })}
-                  placeholder="Ý chính / ghi chú cho mục này (tùy chọn)…"
+                  placeholder="Key points or notes for this section (optional)…"
                 />
               </div>
             ) : (
@@ -261,16 +261,16 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
           <div className="ai-outline-add-row">
             <button type="button" className="ai-checkpoint-action" onClick={addSection}>
               <Plus aria-hidden="true" />
-              <span>Thêm mục</span>
+              <span>Add section</span>
             </button>
           </div>
           <label className="ai-outline-note-field">
-            <span>Ghi chú thêm khi viết bản nháp (tùy chọn)</span>
+            <span>Additional drafting notes (optional)</span>
             <input
               type="text"
               value={userNote}
               onChange={event => setUserNote(event.target.value)}
-              placeholder="Ví dụ: Viết ngắn gọn, thêm bảng tổng hợp ở mục 3…"
+              placeholder="e.g., Keep it concise, include a summary table in Section 3…"
             />
           </label>
           <div className="ai-approval-footer">
@@ -281,7 +281,7 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
               onClick={handleApprove}
             >
               <Check aria-hidden="true" />
-              <span>Duyệt &amp; Tạo bản nháp</span>
+              <span>Approve &amp; Draft</span>
             </button>
             <button
               type="button"
@@ -289,7 +289,7 @@ export function AiOutlineCard({ outline, onDecision }: Props) {
               onClick={handleCancel}
             >
               <X aria-hidden="true" />
-              <span>Hủy</span>
+              <span>Cancel</span>
             </button>
           </div>
         </>

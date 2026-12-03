@@ -8,10 +8,10 @@ import { CompileManager } from "../src/main/services/compiler/CompileManager";
 import type { CompilerBackend, CompilerRequest } from "../src/main/services/compiler/CompilerBackend";
 import { PreviewCacheManager, projectCacheKey } from "../src/main/services/compiler/PreviewCacheManager";
 import { FileManager } from "../src/main/services/filesystem/FileManager";
-import { FileWatcher } from "../src/main/services/filesystem/FileWatcher";
+import { FileWatcher } from "../src/main/services/watcher/FileWatcher";
 import { SettingsManager } from "../src/main/services/settings/SettingsManager";
 import { SyncTeXManager } from "../src/main/services/synctex/SyncTeXManager";
-import { WorkspaceManager } from "../src/main/services/workspace/WorkspaceManager";
+import { WorkspaceManager } from "../src/main/services/project/ProjectService";
 
 const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const VALID_WEBP = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);

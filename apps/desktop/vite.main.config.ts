@@ -7,13 +7,14 @@ export default defineConfig({
     lib: {
       entry: {
         main: "src/main/index.ts",
-        "formula-recognition-worker": "src/main/services/formula/formulaRecognition.worker.ts"
+        "formula-recognition-worker": "src/main/services/formula/formulaRecognition.worker.ts",
+        "acp-utility-host": "src/main/ai/acpUtilityHost.ts"
       },
       fileName: (_format, entryName) => `${entryName}.js`,
       formats: ["cjs"]
     },
     rollupOptions: {
-      external: ["electron", "onnxruntime-node", "@huggingface/tokenizers"]
+      external: ["electron", "node:sqlite", "onnxruntime-node", "@huggingface/tokenizers"]
     }
   }
 });

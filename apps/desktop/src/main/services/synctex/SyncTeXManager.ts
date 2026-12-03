@@ -4,7 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { computeSourceLineSpans, forwardSearch, inverseSearch, parseSyncTeX, type SyncTeXData, type SyncTeXLineSpan } from "@easy-latex/latex";
 import type { SyncTeXForwardInput, SyncTeXInverseInput, SyncTeXResult } from "@easy-latex/shared-types";
 import type { FileManager } from "../filesystem/FileManager";
-import type { WorkspaceManager } from "../workspace/WorkspaceManager";
+import type { ProjectService } from "../project/ProjectService";
 
 function normalizeRelativeSourcePath(value: string): string {
   return path.posix.normalize(value.replace(/\\/g, "/").replace(/^\/+/, "")).replace(/^\.\//, "").toLowerCase();
@@ -21,7 +21,7 @@ export class SyncTeXManager {
   } | null = null;
 
   constructor(
-    private readonly workspace?: WorkspaceManager,
+    private readonly workspace?: ProjectService,
     private readonly files?: FileManager
   ) {}
 
@@ -136,6 +136,9 @@ export class SyncTeXManager {
         relative = relative.slice("/workspace/".length);
       } else if (relative.toLowerCase().startsWith(normalizedRoot.toLowerCase())) {
         relative = relative.slice(normalizedRoot.length);
+      } else if (!path.posix.isAbsolute(relative) && !/^[a-z]:\//i.test(relative)) {
+        // Native TeX engines can emit workspace-relative paths (e.g. "./main.tex").
+        relative = relative.replace(/^\.\//, "");
       } else {
         continue;
       }

@@ -4,7 +4,7 @@ import { PanelResizer } from "./PanelResizer";
 import { getPanelLayout } from "./panelLayout";
 import { PdfViewer, type PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { ProblemsPanel } from "../features/problems/ProblemsPanel";
-import { AiChatPanel, type AiQuickActionRequest } from "../features/ai/AiChatPanel";
+import { AiChatPanel, type AiPendingAttachment, type AiQuickActionRequest } from "../features/ai/AiChatPanel";
 import { PreviewCompileControls, type CompileControls } from "../features/compile/PreviewCompileControls";
 import type { PreviewMode } from "../hooks/usePreviewPanel";
 
@@ -24,6 +24,7 @@ interface Props {
   pdfHasErrors: boolean;
   onClosePdf(): void;
   onInverseSync?(input: { page: number; x: number; y: number }): void;
+  onPdfPageInfoChange?(info: { currentPage: number; pageCount: number }): void;
   pdfJumpTarget?: PdfViewerJumpTarget | null;
   problemsOpen: boolean;
   diagnostics: Diagnostic[];
@@ -36,6 +37,8 @@ interface Props {
   aiPendingSelection?: AiSelectionContext | null | undefined;
   aiSelectionNonce?: number | undefined;
   onAiClearSelection?: (() => void) | undefined;
+  aiPendingAttachment?: AiPendingAttachment | null | undefined;
+  onAiConsumeAttachment?: (() => void) | undefined;
   aiPendingQuickAction?: AiQuickActionRequest | null | undefined;
   onAiConsumeQuickAction?: (() => void) | undefined;
   onAiBeforeSend?: (() => Promise<boolean> | boolean) | undefined;
@@ -85,6 +88,7 @@ export function WorkspaceFrame(props: Props) {
               hasCompileErrors={props.pdfHasErrors}
               onClose={props.onClosePdf}
               onInverseSync={props.onInverseSync}
+              onPageInfoChange={props.onPdfPageInfoChange}
               jumpTarget={props.pdfJumpTarget}
               toolbarAction={<PreviewCompileControls {...props.compile} />}
             />
@@ -95,6 +99,8 @@ export function WorkspaceFrame(props: Props) {
               pendingSelection={props.aiPendingSelection}
               selectionNonce={props.aiSelectionNonce}
               onClearSelection={props.onAiClearSelection}
+              pendingAttachment={props.aiPendingAttachment}
+              onConsumeAttachment={props.onAiConsumeAttachment}
               pendingQuickAction={props.aiPendingQuickAction}
               onConsumeQuickAction={props.onAiConsumeQuickAction}
               onBeforeSend={props.onAiBeforeSend} onOpenFile={props.onAiOpenFile}

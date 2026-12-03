@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseSettingValue, parseUserSettingKey } from "../src/main/ipc/validation";
 import { SettingsManager } from "../src/main/services/settings/SettingsManager";
 
 describe("SettingsManager recent projects", () => {
@@ -57,5 +58,23 @@ describe("SettingsManager recent projects", () => {
     await settings.set("pdfWidth", 9999);
     await settings.set("problemsHeight", 0);
     expect(await settings.all()).toMatchObject({ pdfWidth: 900, problemsHeight: 120 });
+  });
+
+  it("defaults, persists, validates, and sanitizes autoCompile", async () => {
+    const settings = new SettingsManager(settingsPath);
+    expect(await settings.get("autoCompile")).toBe(false);
+
+    await settings.set("autoCompile", true);
+    const reloaded = new SettingsManager(settingsPath);
+    expect(await reloaded.get("autoCompile")).toBe(true);
+
+    await writeFile(settingsPath, JSON.stringify({ autoCompile: "yes" }), "utf8");
+    const sanitized = new SettingsManager(settingsPath);
+    expect(await sanitized.get("autoCompile")).toBe(false);
+
+    expect(parseUserSettingKey("autoCompile")).toBe("autoCompile");
+    expect(parseSettingValue("autoCompile", true)).toBe(true);
+    expect(parseSettingValue("autoCompile", false)).toBe(false);
+    expect(() => parseSettingValue("autoCompile", "true")).toThrow(/boolean/i);
   });
 });

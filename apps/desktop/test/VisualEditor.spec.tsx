@@ -59,6 +59,8 @@ describe('Visual mode source safety and editing', () => {
     render(<DocumentEditor value={titledSource} path="main.tex" diagnostics={[]} visualRoot="main.tex"
       visualSources={new Map([['main.tex', titledSource]])} onChange={vi.fn()} onSave={save}/>);
     const toggle = screen.getByRole('switch', {name: 'Visual mode'});
+    expect(toggle.querySelector('svg')).toBeNull();
+    expect(toggle).toHaveTextContent('CodeVisual');
     const header = within(toggle.closest<HTMLElement>('.document-mode-bar')!);
     expect(header.queryByRole('toolbar')).not.toBeInTheDocument();
 

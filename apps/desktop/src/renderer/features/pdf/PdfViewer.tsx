@@ -20,6 +20,7 @@ interface PdfViewerProps {
   onClose(): void;
   onInverseSync?: ((input: { page: number; x: number; y: number }) => void) | undefined;
   jumpTarget?: PdfViewerJumpTarget | null | undefined;
+  onPageInfoChange?: ((info: { currentPage: number; pageCount: number }) => void) | undefined;
 }
 
 // Render offscreen, then swap canvases only once the new image is ready. The
@@ -274,7 +275,7 @@ function PdfPage({
   );
 }
 
-export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose, onInverseSync, jumpTarget }: PdfViewerProps) {
+export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose, onInverseSync, jumpTarget, onPageInfoChange }: PdfViewerProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const cancelPageEdit = useRef(false);
   const scrollAnchor = useRef<{ number: number; fraction: number } | null>(null);
@@ -307,6 +308,10 @@ export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose
   const scaleRef = useRef(scale);
 
   useLayoutEffect(() => { scaleRef.current = scale; }, [scale]);
+
+  useEffect(() => {
+    onPageInfoChange?.({ currentPage: page, pageCount: document?.numPages ?? 0 });
+  }, [page, document?.numPages, onPageInfoChange]);
 
   const scrollToTarget = (viewport: HTMLDivElement, target: PdfViewerJumpTarget, currentScale: number, smooth: boolean): boolean => {
     const frame = viewport.querySelector<HTMLElement>(`[data-page-number="${target.page}"]`);

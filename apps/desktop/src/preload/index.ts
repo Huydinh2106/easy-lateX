@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { macMenuChannels, type MacMenuApi, type MacMenuCommand } from "../macMenu";
-import { desktopApi } from "./desktop-api";
+import { desktopApi } from "./bridges";
 
 contextBridge.exposeInMainWorld("desktop", desktopApi);
 

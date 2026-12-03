@@ -19,7 +19,7 @@ const sampleLatex = [
 ].join("\n");
 
 describe("Edit selection with AI (Visual & Code modes)", () => {
-  it("exposes 'Sửa mục này với AI' in Visual block context menu and 'Sửa phần này với AI' in Visual toolbar", () => {
+  it("exposes AI edit actions in Visual block context menu without adding an AI button to the Visual toolbar", () => {
     const onEditSelectionWithAi = vi.fn<(selection: AiSelectionContext) => void>();
 
     render(
@@ -36,13 +36,16 @@ describe("Edit selection with AI (Visual & Code modes)", () => {
     // Switch to Visual mode
     fireEvent.click(screen.getByRole("switch", { name: "Visual mode" }));
 
-    // Focus the paragraph in Visual mode -> toolbar "Sửa phần này với AI" enables and sends the block
+    // Focus the paragraph in Visual mode -> Visual toolbar stays uncluttered (no AI button)
     const paragraph = screen.getByRole("textbox", { name: "Paragraph 2" });
     fireEvent.focus(paragraph);
 
-    const visualAiButton = screen.getByRole("button", { name: "Sửa phần này với AI" });
-    expect(visualAiButton).toBeEnabled();
-    fireEvent.click(visualAiButton);
+    expect(screen.queryByRole("button", { name: /Sửa.*AI/i })).not.toBeInTheDocument();
+
+    // Right-click the paragraph -> context menu offers "Sửa phần này với AI"
+    fireEvent.contextMenu(paragraph.closest(".visual-block")!);
+    const paragraphMenuItem = screen.getByRole("menuitem", { name: "Sửa phần này với AI" });
+    fireEvent.click(paragraphMenuItem);
 
     expect(onEditSelectionWithAi).toHaveBeenCalledOnce();
     const paragraphSelection = onEditSelectionWithAi.mock.calls[0]?.[0];

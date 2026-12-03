@@ -1,17 +1,23 @@
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { FileContent, FileEntry, FileMutationResult, WriteFileInput, WriteFileResult } from "@easy-latex/shared-types";
+import type { FileContent, FileEntry, FileMutationResult, ImageFileContent, WriteFileInput, WriteFileResult } from "@easy-latex/shared-types";
+import {
+  EDITABLE_EXTENSIONS,
+  IGNORED_BUILD_EXTENSIONS,
+  IGNORED_DIRECTORIES,
+  MAX_IMAGE_FILE_BYTES,
+  MAX_TEXT_FILE_BYTES,
+  MAX_TREE_ENTRIES,
+  PROTECTED_DIRECTORIES,
+  extensionForPath,
+  imageMimeTypeForPath,
+  isProtectedRelativePath
+} from "../../../shared/constants/files";
 
-const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_TREE_ENTRIES = 20_000;
 const MAX_IMPORT_ENTRIES = 20_000;
 const MAX_IMPORT_FILE_BYTES = 250 * 1024 * 1024;
 const MAX_IMPORT_TOTAL_BYTES = 1024 * 1024 * 1024;
-const IGNORED_DIRECTORIES = new Set([".git", "node_modules"]);
-const PROTECTED_DIRECTORIES = new Set([".easy-latex", ".git", "node_modules"]);
-const IGNORED_BUILD_EXTENSIONS = new Set([".aux", ".bbl", ".bcf", ".blg", ".fdb_latexmk", ".fls", ".lof", ".log", ".lot", ".out", ".run.xml", ".synctex.gz", ".toc"]);
-const EDITABLE_EXTENSIONS = new Set([".tex", ".bib", ".sty", ".cls", ".bst", ".ltx", ".md", ".txt"]);
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 interface ImportPlan {
@@ -32,10 +38,7 @@ function toProjectPath(value: string): string {
 }
 
 function extensionFor(value: string): string {
-  const lower = value.toLowerCase();
-  if (lower.endsWith(".synctex.gz")) return ".synctex.gz";
-  if (lower.endsWith(".run.xml")) return ".run.xml";
-  return path.extname(lower);
+  return extensionForPath(value);
 }
 
 export class FileManager {
@@ -101,6 +104,29 @@ export class FileManager {
       modifiedAt: info.mtimeMs,
       size: info.size
     };
+  }
+
+  async readImage(relativePath: string): Promise<ImageFileContent> {
+    const relative = this.normalizeRelativePath(relativePath);
+    if (isProtectedRelativePath(relative)) throw new Error("Internal files cannot be opened");
+    const mimeType = imageMimeTypeForPath(relative);
+    if (!mimeType) throw new Error("This file type cannot be previewed as an image");
+    const absolute = await this.resolveExistingFile(relative);
+    const handle = await open(absolute, "r");
+    try {
+      const info = await handle.stat();
+      if (info.size > MAX_IMAGE_FILE_BYTES) throw new Error("The image is too large to preview");
+      const bytes = await handle.readFile();
+      return {
+        path: relative,
+        mimeType,
+        dataUrl: `data:${mimeType};base64,${bytes.toString("base64")}`,
+        modifiedAt: info.mtimeMs,
+        size: info.size
+      };
+    } finally {
+      await handle.close();
+    }
   }
 
   async write(input: WriteFileInput): Promise<WriteFileResult> {

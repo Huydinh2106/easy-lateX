@@ -29,12 +29,22 @@ it('serves an actual project PNG with its media type and checks the active works
     registerVisualIpc(files, compiler, getWindow);
 
     const readImage = handlers.get(channels.visualReadImage)!;
+    const readPdf = handlers.get(channels.visualReadPdf)!;
     const event = {sender: {id: 1}, senderFrame: frame};
     await expect(readImage(event, root, file)).resolves.toBe('data:image/png;base64,' + png);
     await expect(readImage(event, root, 'figures/missing.png')).rejects.toThrow();
     await expect(readImage(event, root, 'figures/vector.svg')).rejects.toThrow('Unsupported project image');
     await expect(readImage(event, path.join(root, 'other'), file)).rejects.toThrow('The active project changed');
     await expect(readImage({...event, senderFrame: {}}, root, file)).rejects.toThrow('untrusted frame');
+
+    const pdfBytes = Buffer.from('%PDF-1.4\n%%EOF\n');
+    await writeFile(path.join(workspace, 'figures/diagram.pdf'), pdfBytes);
+    const readBack = await readPdf(event, root, 'figures/diagram.pdf');
+    expect(readBack).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(readBack as Uint8Array)).toEqual(pdfBytes);
+    await expect(readPdf(event, root, 'figures/vector.svg')).rejects.toThrow('Unsupported PDF figure');
+    await expect(readPdf(event, path.join(root, 'other'), 'figures/diagram.pdf')).rejects.toThrow('The active project changed');
+    await expect(readPdf({...event, senderFrame: {}}, root, 'figures/diagram.pdf')).rejects.toThrow('untrusted frame');
   } finally {
     handlers.clear();
     await rm(workspace, {recursive: true, force: true});

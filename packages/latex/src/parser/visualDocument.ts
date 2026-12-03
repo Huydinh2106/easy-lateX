@@ -1,4 +1,46 @@
 /** A conservative, range-based projection. Unchanged LaTeX is never regenerated. */
+import {
+  argumentsEnd,
+  blankLinePattern,
+  commandAt,
+  declarationCommandEnd,
+  environmentEnd,
+  escaped,
+  groupEnd,
+  hruleCommandEnd,
+  inlineCommandEnd,
+  inlineDeclarationCommands,
+  inlineSpacingEnd,
+  isNewLineStart,
+  layoutDeclarationCommands,
+  mathEnd,
+  skipArgGap,
+  skipHorizontalSpace,
+  texRegisterAssignmentEnd,
+  texRegisterCommands
+} from './texScan';
+import {
+  examChoiceEnvironments,
+  examCommandEnd,
+  examFigureCommands,
+  examSolutionEnvironments,
+  examZeroArgPartCommands,
+  getChoiceCommandSpec,
+  getExamHeadingSpec,
+  getQuestionCommandSpec,
+  getQuestionEnvironmentSpec,
+  isExamFigureCommand,
+  isExamShortAnswerCommand,
+  isExamSolutionCommand,
+  isExamSolutionEnvironment,
+  matchPlainExamQuestionStart,
+  parseExamPreamble,
+  parseExamQuestionBlock,
+  probeHeuristicChoiceEnd,
+  type ExamPreambleInfo,
+  type VisualExamQuestion
+} from './visualExam';
+
 export type VisualBlockKind = 'paragraph' | 'heading' | 'item' | 'protected';
 export interface VisualBlock {
   kind: VisualBlockKind;
@@ -7,13 +49,14 @@ export interface VisualBlock {
   contentFrom: number;
   contentTo: number;
   command?: string;
-  list?: 'itemize' | 'enumerate';
+  list?: 'itemize' | 'enumerate' | 'questions';
   listFrom?: number;
   listTo?: number;
   label?: string;
   caption?: string;
   includedPath?: string;
   container?: string;
+  exam?: VisualExamQuestion;
 }
 export interface VisualDocument {
   blocks: VisualBlock[];
@@ -26,9 +69,21 @@ export interface InlineNode {
   source: string;
   text?: string;
   command?: string;
+  prefix?: string;
+  suffix?: string;
+  color?: string;
+  background?: string;
+  style?: 'bold' | 'italic' | 'mono' | 'smallcaps' | 'strikethrough' | 'superscript' | 'subscript';
+  box?: 'frame' | 'center' | 'left' | 'right';
+  visual?: 'dotfill' | 'rule' | 'macro-text';
+  width?: string;
   children?: InlineNode[];
   graphic?: VisualGraphic;
   spacing?: true;
+  setting?: true;
+}
+export interface ParseInlineOptions {
+  preamble?: ExamPreambleInfo;
 }
 export interface VisualGraphic { path: string; width?: string; }
 export type VisualMedia = {kind: 'image'; graphic: VisualGraphic} | {kind: 'tikz'; source: string};
@@ -36,13 +91,106 @@ export type VisualMedia = {kind: 'image'; graphic: VisualGraphic} | {kind: 'tikz
 const sectionCounters = ['section', 'subsection', 'subsubsection', 'paragraph', 'subparagraph'];
 const headingCommands = new Set(['part', 'chapter', ...sectionCounters]);
 const numberingCommands = new Set(['documentclass', 'setcounter', 'addtocounter', 'appendix', 'frontmatter', 'mainmatter', 'backmatter']);
-const marks: Record<string, 'bold' | 'italic' | 'underline'> = {textbf: 'bold', textit: 'italic', emph: 'italic', underline: 'underline'};
-const fontCommands = new Set([
-  'textnormal', 'textrm', 'textsf', 'texttt', 'textmd', 'textup', 'textsl', 'textsc',
-  'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge'
+const marks: Record<string, 'bold' | 'italic' | 'underline'> = {
+  textbf: 'bold', textit: 'italic', emph: 'italic', underline: 'underline', uline: 'underline'
+};
+const fontCommands = new Map<string, InlineNode['style'] | undefined>([
+  ['textnormal', undefined], ['textrm', undefined], ['textsf', undefined], ['texttt', 'mono'],
+  ['textmd', undefined], ['textup', undefined], ['textsl', 'italic'], ['textsc', 'smallcaps'],
+  ['text', undefined],
+  ['tiny', undefined], ['scriptsize', undefined], ['footnotesize', undefined], ['small', undefined],
+  ['normalsize', undefined], ['large', undefined], ['Large', undefined], ['LARGE', undefined],
+  ['huge', undefined], ['Huge', undefined],
+  ['MakeUppercase', undefined], ['MakeLowercase', undefined],
+  ['textsuperscript', 'superscript'], ['textsubscript', 'subscript'],
+  ['sout', 'strikethrough'], ['st', 'strikethrough'],
+  ['hl', undefined], ['uwave', undefined], ['dashuline', undefined], ['dotuline', undefined],
+  ['enquote', undefined], ['enquote*', undefined], ['uplevel', undefined]
 ]);
-const spacingWithLength = new Set(['hspace', 'hspace*', 'vspace', 'vspace*', 'addvspace']);
-const spacingWithoutLength = new Set(['hfill', 'vfill', 'smallskip', 'medskip', 'bigskip', 'quad', 'qquad', 'enspace', 'enskip', 'thinspace', 'negthinspace']);
+const singleArgBoxWrappers = new Map<string, {maxOpt: number; box?: InlineNode['box']}>([
+  ['fbox', {maxOpt: 0, box: 'frame'}],
+  ['framebox', {maxOpt: 2, box: 'frame'}],
+  ['mbox', {maxOpt: 0}],
+  ['hbox', {maxOpt: 0}],
+  ['vbox', {maxOpt: 0}],
+  ['makebox', {maxOpt: 2}],
+  ['centerline', {maxOpt: 0, box: 'center'}],
+  ['leftline', {maxOpt: 0, box: 'left'}],
+  ['rightline', {maxOpt: 0, box: 'right'}],
+  ['smash', {maxOpt: 1}]
+]);
+const twoArgWrappers = new Map<string, {preOpt: number; midOpt: number; bgArg?: true}>([
+  ['colorbox', {preOpt: 1, midOpt: 0, bgArg: true}],
+  ['parbox', {preOpt: 3, midOpt: 0}],
+  ['raisebox', {preOpt: 0, midOpt: 2}],
+  ['scalebox', {preOpt: 0, midOpt: 1}],
+  ['rotatebox', {preOpt: 1, midOpt: 0}],
+  ['href', {preOpt: 0, midOpt: 0}],
+  ['hyperlink', {preOpt: 0, midOpt: 0}],
+  ['hypertarget', {preOpt: 0, midOpt: 0}]
+]);
+const threeArgWrappers = new Map<string, {preOpt: number; frame?: true; bgArg?: true}>([
+  ['fcolorbox', {preOpt: 1, frame: true, bgArg: true}],
+  ['resizebox', {preOpt: 0}],
+  ['resizebox*', {preOpt: 0}]
+]);
+const typographySymbols: Record<string, string> = {
+  dots: '…',
+  ldots: '…',
+  textendash: '–',
+  textemdash: '—',
+  textquoteleft: '‘',
+  textquoteright: '’',
+  textquotedblleft: '“',
+  textquotedblright: '”',
+  textbullet: '•',
+  textperiodcentered: '·',
+  textdegree: '°',
+  textregistered: '®',
+  texttrademark: '™',
+  copyright: '©',
+  textbar: '|',
+  textless: '<',
+  textgreater: '>',
+  S: '§',
+  P: '¶',
+  dag: '†',
+  ddag: '‡'
+};
+const styledGroupDeclarations = new Map<string, number>([
+  ['bfseries', 0], ['bf', 0], ['mdseries', 0],
+  ['itshape', 0], ['it', 0], ['em', 0], ['upshape', 0], ['slshape', 0], ['sl', 0],
+  ['scshape', 0], ['sc', 0], ['sffamily', 0], ['sf', 0], ['rmfamily', 0], ['rm', 0], ['ttfamily', 0], ['tt', 0],
+  ['centering', 0], ['raggedright', 0], ['raggedleft', 0],
+  ['tiny', 0], ['scriptsize', 0], ['footnotesize', 0], ['small', 0], ['normalsize', 0],
+  ['large', 0], ['Large', 0], ['LARGE', 0], ['huge', 0], ['Huge', 0],
+  ['normalfont', 0], ['normalcolor', 0], ['selectfont', 0], ['fontsize', 2], ['color', 1]
+]);
+const safeLatexColors: Record<string, string> = {
+  red: '#b91c1c',
+  darkred: '#991b1b',
+  crimson: '#b91c1c',
+  blue: '#1d4ed8',
+  darkblue: '#1e3a8a',
+  navy: '#1e3a8a',
+  midnightblue: '#1e3a8a',
+  royalblue: '#1d4ed8',
+  green: '#047857',
+  darkgreen: '#065f46',
+  teal: '#0f766e',
+  cyan: '#0e7490',
+  orange: '#c2410c',
+  brown: '#78350f',
+  purple: '#6d28d9',
+  violet: '#6d28d9',
+  magenta: '#a21caf',
+  gray: '#525252',
+  darkgray: '#404040',
+  lightgray: '#f3f4f6',
+  yellow: '#fef9c3',
+  black: '#171717',
+  white: '#ffffff'
+};
 const structuralCommands = new Map<string, readonly [number, string]>([
   ['input', [1, 'Included file']], ['include', [1, 'Included file']],
   ['label', [1, 'Label']], ['maketitle', [0, 'Document title']],
@@ -56,146 +204,99 @@ const structuralCommands = new Map<string, readonly [number, string]>([
   ['appendix', [0, 'Document settings']], ['frontmatter', [0, 'Document settings']],
   ['mainmatter', [0, 'Document settings']], ['backmatter', [0, 'Document settings']]
 ]);
+const examInnerEnvironments = new Set([
+  ...examChoiceEnvironments,
+  ...examSolutionEnvironments,
+  'tikzpicture', 'center', 'flushleft', 'flushright',
+  'equation', 'equation*', 'align', 'align*', 'aligned', 'gather', 'gather*',
+  'multline', 'multline*', 'flalign', 'flalign*', 'displaymath', 'cases', 'array',
+  'tabular', 'tabular*', 'tabularx', 'table', 'table*', 'longtable',
+  'figure', 'figure*', 'minipage', 'enumerate', 'itemize', 'multicols'
+]);
+const unwrappedContainerEnvironments = new Set([
+  'abstract', 'quote', 'quotation', 'center', 'flushleft', 'flushright',
+  'small', 'normalsize', 'large', 'Large', 'footnotesize', 'framed'
+]);
+const optionalArgContainerEnvironments = new Set(['tcolorbox', 'mdframed']);
 
-const commandPattern = /\\([a-zA-Z@]+\*?|[^\s])/y;
-const beginEnvPattern = /\\begin\{([^}]+)\}/y;
-const beginOrEndEnvPattern = /\\(begin|end)\{([^}]+)\}/y;
-const blankLinePattern = /\r?\n[ \t]*\r?\n/y;
 const blockBreakCommandPattern = /\\(?:begin|end|part|chapter|section|subsection|subsubsection|paragraph|subparagraph|maketitle|tableofcontents)\b/y;
 const documentClassArgPattern = /\s*(?:\[[^\]]*\]\s*)?\{\s*([\w-]+)\s*\}/y;
 const counterArgPattern = /\s*\{\s*([a-z]+)\s*\}\s*\{\s*([+-]?\d+)\s*\}/y;
 const unsafeMacroPattern = /(?:^|[^\\])(?:\\\\)*\\(?:def|gdef|edef|xdef|let|catcode|newcommand|renewcommand|newenvironment|renewenvironment|if[a-zA-Z]*|else|fi|verb\*?|end|documentclass|usepackage)\b/;
+const unsafeMathMacroPattern = /(?:^|[^\\])(?:\\\\)*\\(?:def|gdef|edef|xdef|let|catcode|newcommand|renewcommand|providecommand|newenvironment|renewenvironment|verb\*?|documentclass|usepackage|end\{document\})\b/;
+const lineMacroDefinitionCommands = new Set([
+  'def', 'gdef', 'edef', 'xdef', 'let', 'newcommand', 'renewcommand', 'providecommand',
+  'newenvironment', 'renewenvironment', 'NewDocumentCommand', 'RenewDocumentCommand', 'ProvideDocumentCommand',
+  'NewDocumentEnvironment', 'RenewDocumentEnvironment'
+]);
 
 export function escapeLatex(text: string): string {
   return text.replace(/[\\{}$&#%_^~]/g, character => ({'\\': '\\textbackslash{}', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}'}[character] ?? `\\${character}`));
 }
-function escaped(source: string, at: number): boolean {
-  let count = 0;
-  while (at > 0 && source[--at] === '\\') count++;
-  return count % 2 === 1;
-}
-function skipHorizontalSpace(source: string, at: number, limit = source.length): number {
-  while (at < limit && (source[at] === ' ' || source[at] === '\t')) at++;
-  return at;
-}
-function isNewLineStart(source: string, from: number, at: number): boolean {
-  let cursor = at - 1;
-  while (cursor >= from && (source[cursor] === ' ' || source[cursor] === '\t')) cursor--;
-  return cursor >= from && (source[cursor] === '\n' || source[cursor] === '\r');
-}
-/** Returns the position after a balanced group, skipping escaped braces and comments. */
-function groupEnd(source: string, at: number, open = '{', close = '}', limit = source.length): number | null {
-  if (at >= limit || source[at] !== open) return null;
-  let depth = 1;
-  for (let index = at + 1; index < limit; index++) {
-    if (source[index] === '%' && !escaped(source, index)) {const newline = source.indexOf('\n', index); if (newline < 0 || newline >= limit) return null; index = newline; continue;}
-    if (escaped(source, index)) continue;
-    if (source[index] === open) depth++;
-    if (source[index] === close && --depth === 0) return index + 1;
-  }
-  return null;
-}
-function commandAt(source: string, at: number, limit = source.length): {name: string; end: number} | null {
-  if (at >= limit || source[at] !== '\\') return null;
-  commandPattern.lastIndex = at;
-  const match = commandPattern.exec(source);
-  return match && commandPattern.lastIndex <= limit ? {name: match[1]!, end: commandPattern.lastIndex} : null;
-}
-function argumentsEnd(source: string, at: number, limit = source.length, allowBrace = true): number {
-  let end = at;
-  while (end < limit) {
-    const start = skipHorizontalSpace(source, end, limit);
-    const delimiter = source[start];
-    if (start >= limit || (delimiter !== '[' && (!allowBrace || delimiter !== '{'))) break;
-    const next = groupEnd(source, start, delimiter, delimiter === '{' ? '}' : ']', limit);
-    if (next === null) return delimiter === '[' ? end : limit;
-    if (delimiter === '[' && /(?:\r?\n[ \t]*\r?\n|\\(?:begin|end)\{)/.test(source.slice(start + 1, next - 1))) break;
-    end = next;
-  }
-  return end;
-}
-function inlineSpacingEnd(source: string, command: {name: string; end: number}, limit = source.length): number | null {
-  if (spacingWithoutLength.has(command.name)) return command.end;
-  if (!spacingWithLength.has(command.name)) return null;
-  return groupEnd(source, skipHorizontalSpace(source, command.end, limit), '{', '}', limit);
-}
-function inlineCommandEnd(source: string, command: {name: string; end: number}, limit = source.length): number {
-  const spacingEnd = inlineSpacingEnd(source, command, limit);
-  if (spacingEnd !== null) return spacingEnd;
-  if (/^verb\*?$/.test(command.name)) {
-    const delimiter = command.end < limit ? source[command.end] : undefined;
-    const close = delimiter ? source.indexOf(delimiter, command.end + 1) : -1;
-    return close < 0 || close >= limit ? limit : close + 1;
-  }
-  if (command.name === '\\') return argumentsEnd(source, command.end, limit, false);
-  if (!/^[a-zA-Z@]+\*?$/.test(command.name)) return command.end;
-  return argumentsEnd(source, command.end, limit);
-}
-function environmentEnd(source: string, at: number, depth = 0, limit = source.length): {end: number; name: string; innerFrom: number; innerTo: number; closed: boolean} | null {
-  beginEnvPattern.lastIndex = at;
-  const start = beginEnvPattern.exec(source);
-  if (!start || beginEnvPattern.lastIndex > limit) return null;
-  if (depth > 64) return {name: start[1]!, innerFrom: at, innerTo: limit, end: limit, closed: false};
-  const name = start[1]!;
-  const innerFrom = beginEnvPattern.lastIndex;
-  // Verbatim bodies do not follow ordinary TeX token rules.
-  if (/^(verbatim\*?|lstlisting|minted|comment)$/.test(name)) {
-    const close = `\\end{${name}}`;
-    const innerTo = source.indexOf(close, innerFrom);
-    const closed = innerTo >= 0 && innerTo + close.length <= limit;
-    return {name, innerFrom, innerTo: closed ? innerTo : limit, end: closed ? innerTo + close.length : limit, closed};
-  }
-  for (let index = innerFrom; index < limit;) {
-    if (source[index] === '%' && !escaped(source, index)) {const newline = source.indexOf('\n', index); index = newline < 0 || newline >= limit ? limit : newline + 1; continue;}
-    if (source[index] === '$' || source.startsWith('\\(', index) || source.startsWith('\\[', index)) {index = mathEnd(source, index, limit); continue;}
-    if (source[index] === '\\' && !escaped(source, index)) {
-      beginOrEndEnvPattern.lastIndex = index;
-      const token = beginOrEndEnvPattern.exec(source);
-      if (token && beginOrEndEnvPattern.lastIndex <= limit) {
-        if (token[1] === 'begin') {
-          const nested = environmentEnd(source, index, depth + 1, limit);
-          if (!nested?.closed) return {name, innerFrom, innerTo: limit, end: limit, closed: false};
-          index = nested.end; continue;
-        }
-        if (token[2] !== name) return {name, innerFrom, innerTo: limit, end: limit, closed: false};
-        return {name, innerFrom, innerTo: index, end: beginOrEndEnvPattern.lastIndex, closed: true};
-      }
-      const command = commandAt(source, index, limit);
-      if (command?.name === 'verb' || command?.name === 'verb*') {
-        const delimiter = command.end < limit ? source[command.end] : undefined;
-        const end = delimiter ? source.indexOf(delimiter, command.end + 1) : -1;
-        index = end < 0 || end >= limit ? limit : end + 1; continue;
-      }
-      if (command) {index = inlineCommandEnd(source, command, limit); continue;}
-    }
-    index++;
-  }
-  return {name, innerFrom, innerTo: limit, end: limit, closed: false};
-}
-function mathEnd(source: string, at: number, limit = source.length): number {
-  const delimiter = source.startsWith('$$', at) ? '$$' : source.startsWith('\\[', at) ? '\\]' : source.startsWith('\\(', at) ? '\\)' : '$';
-  const openingLength = delimiter.length;
-  for (let index = at + openingLength; index < limit; index++) {
-    if (source[index] === '%' && !escaped(source, index)) {
-      const newline = source.indexOf('\n', index);
-      if (newline < 0 || newline >= limit) return limit;
-      index = newline;
-      continue;
-    }
-    if (source.startsWith(delimiter, index) && index + delimiter.length <= limit && !escaped(source, index)) return index + delimiter.length;
-  }
-  return limit;
+
+function safeColorValue(raw: string): string | undefined {
+  const base = raw.trim().toLowerCase().split('!')[0]?.trim();
+  return base ? safeLatexColors[base] : undefined;
 }
 
-function graphicAt(source: string, commandEnd: number): VisualGraphic | undefined {
+function safeRuleWidth(raw: string): string | undefined {
+  const value = raw.trim();
+  if (/^\d+(?:\.\d+)?(?:cm|mm|pt|in|em|ex|px)$/.test(value)) return value;
+  const pct = /^(0?\.\d+|1(?:\.0+)?)\\(?:line|text|column)width$/.exec(value);
+  if (pct) return `${Math.round(Number(pct[1]) * 100)}%`;
+  if (/^\\(?:line|text|column)width$/.test(value)) return '100%';
+  return undefined;
+}
+
+function hasUnsafeCodeOutsideMath(fragment: string, forbidBeginEnd = false): boolean {
+  for (let pos = 0; pos < fragment.length;) {
+    const ch = fragment[pos]!;
+    if (ch === '%' && !escaped(fragment, pos)) {
+      const nl = fragment.indexOf('\n', pos);
+      pos = nl < 0 ? fragment.length : nl + 1;
+      continue;
+    }
+    if (ch === '$' || fragment.startsWith('\\(', pos) || fragment.startsWith('\\[', pos)) {
+      const end = mathEnd(fragment, pos);
+      if (unsafeMathMacroPattern.test(fragment.slice(pos, end))) return true;
+      pos = end;
+      continue;
+    }
+    if (ch === '\\') {
+      const cmd = commandAt(fragment, pos);
+      if (cmd) {
+        if (forbidBeginEnd && (cmd.name === 'begin' || cmd.name === 'end')) return true;
+        if (unsafeMacroPattern.test(`\\${cmd.name}`)) return true;
+        pos = cmd.end;
+        continue;
+      }
+    }
+    pos++;
+  }
+  return false;
+}
+
+function graphicAt(source: string, commandEnd: number, allowTwoArgWidth = false): VisualGraphic | undefined {
   let start = skipHorizontalSpace(source, commandEnd);
   const optionsEnd = groupEnd(source, start, '[', ']');
-  const width = optionsEnd === null ? undefined : /(?:^|,)\s*width\s*=\s*([^,]+)/
+  let width = optionsEnd === null ? undefined : /(?:^|,)\s*width\s*=\s*([^,]+)/
     .exec(source.slice(start + 1, optionsEnd - 1))?.[1]?.trim();
   if (optionsEnd !== null) start = skipHorizontalSpace(source, optionsEnd);
   const end = groupEnd(source, start);
   if (end === null) return undefined;
-  const path = source.slice(start + 1, end - 1).trim();
+  let path = source.slice(start + 1, end - 1).trim();
+  if (allowTwoArgWidth) {
+    const secondStart = skipHorizontalSpace(source, end);
+    const secondEnd = secondStart < source.length && source[secondStart] === '{' ? groupEnd(source, secondStart) : null;
+    if (secondEnd !== null) {
+      const second = source.slice(secondStart + 1, secondEnd - 1).trim();
+      const lengthLike = /^(?:0?\.\d+|\d+(?:\.\d+)?)\s*(?:cm|mm|pt|bp|in|em|\\linewidth|\\textwidth|\\columnwidth)?$/;
+      if (lengthLike.test(path) && second && !lengthLike.test(second)) {
+        width = width ?? path;
+        path = second;
+      }
+    }
+  }
   if (!path || /[\\{}%#$~:\r\n]/.test(path) || path.startsWith('/')) return undefined;
   return width ? {path, width} : {path};
 }
@@ -226,6 +327,18 @@ export function parseVisualMedia(source: string): VisualMedia[] {
         if (command.name === 'includegraphics' || command.name === 'includegraphics*') {
           const graphic = graphicAt(source, command.end);
           if (graphic) media.push({kind: 'image', graphic});
+        } else if (examFigureCommands.has(command.name)) {
+          const end = examCommandEnd(source, command, to) ?? inlineCommandEnd(source, command, to);
+          const snippet = source.slice(at, end);
+          const tikzMatch = /\\begin\{tikzpicture\}[\s\S]*\\end\{tikzpicture\}/.exec(snippet);
+          if (tikzMatch) {
+            media.push({kind: 'tikz', source: tikzMatch[0]});
+          } else {
+            const graphic = graphicAt(source, command.end, true);
+            if (graphic) media.push({kind: 'image', graphic});
+          }
+          at = end;
+          continue;
         }
         at = inlineCommandEnd(source, command);
         continue;
@@ -237,8 +350,66 @@ export function parseVisualMedia(source: string): VisualMedia[] {
   return media;
 }
 
-export function parseInline(source: string, depth = 0): InlineNode[] {
+/** Try to unwrap a balanced `{ ... }` group into a lossless inline wrapper (or hidden spacing if empty). */
+function parseBracedGroup(source: string, at: number, end: number, depth: number, options?: ParseInlineOptions): InlineNode | null {
+  const full = source.slice(at, end);
+  if (hasUnsafeCodeOutsideMath(full, true)) return null;
+  let cursor = at + 1;
+  let style: InlineNode['style'];
+  let color: string | undefined;
+
+  while (cursor < end - 1) {
+    while (cursor < end - 1 && /\s/.test(source[cursor]!)) cursor++;
+    if (cursor >= end - 1 || source[cursor] !== '\\') break;
+    const cmd = commandAt(source, cursor, end - 1);
+    if (!cmd || !styledGroupDeclarations.has(cmd.name)) break;
+    const next = declarationCommandEnd(source, cmd, styledGroupDeclarations, end - 1);
+    if (next === null) break;
+    if (cmd.name === 'bfseries' || cmd.name === 'bf') style = 'bold';
+    else if (cmd.name === 'itshape' || cmd.name === 'it' || cmd.name === 'em' || cmd.name === 'slshape' || cmd.name === 'sl') style = 'italic';
+    else if (cmd.name === 'ttfamily' || cmd.name === 'tt') style = 'mono';
+    else if (cmd.name === 'scshape' || cmd.name === 'sc') style = 'smallcaps';
+    else if (cmd.name === 'color') {
+      const braceStart = source.indexOf('{', cmd.end);
+      const braceEnd = braceStart >= 0 && braceStart < next ? groupEnd(source, braceStart, '{', '}', next) : null;
+      if (braceEnd !== null) color = safeColorValue(source.slice(braceStart + 1, braceEnd - 1)) ?? color;
+    }
+    cursor = next;
+  }
+
+  while (cursor < end - 1 && (source[cursor] === ' ' || source[cursor] === '\t')) cursor++;
+  if (cursor >= end - 1 || !source.slice(cursor, end - 1).trim()) {
+    return {kind: 'opaque', source: full, spacing: true};
+  }
+
+  return {
+    kind: 'opaque',
+    source: full,
+    text: 'Styled text',
+    command: 'group',
+    prefix: source.slice(at, cursor),
+    suffix: '}',
+    ...(color ? {color} : {}),
+    ...(style ? {style} : {}),
+    children: parseInline(source.slice(cursor, end - 1), depth + 1, options)
+  };
+}
+
+function skipOptionalArgs(source: string, at: number, maxOpt: number): number {
+  let cursor = at;
+  for (let i = 0; i < maxOpt; i++) {
+    const start = skipHorizontalSpace(source, cursor);
+    if (start >= source.length || source[start] !== '[') break;
+    const end = groupEnd(source, start, '[', ']');
+    if (end === null) break;
+    cursor = end;
+  }
+  return cursor;
+}
+
+export function parseInline(source: string, depth = 0, options?: ParseInlineOptions): InlineNode[] {
   if (depth > 64) return [{kind: 'opaque', source, text: 'Custom formatting'}];
+  const preamble = options?.preamble;
   const nodes: InlineNode[] = [];
   let plain = '';
   const flush = () => {if (plain) {nodes.push({kind: 'text', source: plain, text: plain.replace(/\r?\n[ \t]*/g, ' ').replace(/~/g, '\u00a0')}); plain = '';}};
@@ -257,23 +428,300 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
       if (['%', '&', '#', '$', '_', '{', '}'].includes(command.name)) {
         nodes.push({kind: 'text', source: source.slice(at, command.end), text: command.name}); at = command.end; continue;
       }
+      if (command.name === ' ') {
+        nodes.push({kind: 'text', source: source.slice(at, command.end), text: ' '}); at = command.end; continue;
+      }
       const literals: Record<string, string> = {textbackslash: '\\', textasciicircum: '^', textasciitilde: '~'};
       if (literals[command.name] && source.startsWith('{}', command.end)) {
         nodes.push({kind: 'text', source: source.slice(at, command.end + 2), text: literals[command.name]!}); at = command.end + 2; continue;
       }
-      const mark = marks[command.name];
-      if (mark && source[command.end] === '{') {
-        const end = groupEnd(source, command.end);
-        if (end !== null) {nodes.push({kind: mark, source: source.slice(at, end), command: command.name, children: parseInline(source.slice(command.end + 1, end - 1), depth + 1)}); at = end; continue;}
+      // Common typography symbols (\ldots, \dots, \textdegree, \textendash, ...)
+      if (Object.hasOwn(typographySymbols, command.name)) {
+        const end = source.startsWith('{}', command.end) ? command.end + 2 : command.end;
+        nodes.push({kind: 'text', source: source.slice(at, end), text: typographySymbols[command.name]!});
+        at = end;
+        continue;
       }
-      if (fontCommands.has(command.name) && source[command.end] === '{') {
-        const end = groupEnd(source, command.end);
+      if (command.name === 'LaTeX' || command.name === 'TeX') {
+        const end = source.startsWith('{}', command.end) ? command.end + 2 : command.end;
+        nodes.push({kind: 'opaque', source: source.slice(at, end), text: command.name, visual: 'macro-text'});
+        at = end;
+        continue;
+      }
+      // Paragraph & line breaks (\par, \newline, \linebreak, \\, \cr, \tabularnewline)
+      if (command.name === '\\' || command.name === 'par' || command.name === 'newline' || command.name === 'linebreak' || command.name === 'cr' || command.name === 'tabularnewline') {
+        let end = command.end;
+        if (command.name === '\\') {
+          const afterStar = end < source.length && source[end] === '*' ? end + 1 : end;
+          end = argumentsEnd(source, afterStar, source.length, false);
+        } else if (command.name === 'linebreak' || command.name === 'tabularnewline') {
+          end = argumentsEnd(source, end, source.length, false);
+        }
+        nodes.push({kind: 'opaque', source: source.slice(at, end), text: 'Line break', command: command.name});
+        at = end;
+        continue;
+      }
+      // Visual leaders & rules (\dotfill, \hrulefill, \hrule, \rule)
+      if (command.name === 'dotfill') {
+        nodes.push({kind: 'opaque', source: source.slice(at, command.end), text: 'Dotted line', visual: 'dotfill'});
+        at = command.end;
+        continue;
+      }
+      if (command.name === 'hrulefill') {
+        nodes.push({kind: 'opaque', source: source.slice(at, command.end), text: 'Horizontal rule', visual: 'rule'});
+        at = command.end;
+        continue;
+      }
+      if (command.name === 'hrule') {
+        const end = hruleCommandEnd(source, command) ?? command.end;
+        nodes.push({kind: 'opaque', source: source.slice(at, end), text: 'Horizontal rule', visual: 'rule'});
+        at = end;
+        continue;
+      }
+      if (command.name === 'rule') {
+        const afterOpt = skipOptionalArgs(source, command.end, 1);
+        const wStart = skipHorizontalSpace(source, afterOpt);
+        const wEnd = wStart < source.length && source[wStart] === '{' ? groupEnd(source, wStart) : null;
+        const hStart = wEnd !== null ? skipHorizontalSpace(source, wEnd) : -1;
+        const hEnd = hStart >= 0 && hStart < source.length && source[hStart] === '{' ? groupEnd(source, hStart) : null;
+        if (wEnd !== null && hEnd !== null) {
+          const width = safeRuleWidth(source.slice(wStart + 1, wEnd - 1));
+          nodes.push({kind: 'opaque', source: source.slice(at, hEnd), text: 'Horizontal rule', visual: 'rule', ...(width ? {width} : {})});
+          at = hEnd;
+          continue;
+        }
+      }
+      // Inline \ensuremath{...} renders cleanly via KaTeX
+      if (command.name === 'ensuremath') {
+        const start = skipHorizontalSpace(source, command.end);
+        const end = start < source.length && source[start] === '{' ? groupEnd(source, start) : null;
         if (end !== null) {
-          // Show the words inside font commands while keeping the original group intact.
-          nodes.push({kind: 'opaque', source: source.slice(at, end), text: command.name, command: command.name, children: parseInline(source.slice(command.end + 1, end - 1), depth + 1)});
+          nodes.push({kind: 'opaque', source: source.slice(at, end), text: 'Equation'});
           at = end;
           continue;
         }
+      }
+      // \url{...} / \nolinkurl{...} renders monospace text cleanly
+      if (command.name === 'url' || command.name === 'nolinkurl') {
+        const start = skipHorizontalSpace(source, command.end);
+        const end = start < source.length && source[start] === '{' ? groupEnd(source, start) : null;
+        if (end !== null) {
+          const inner = source.slice(start + 1, end - 1);
+          nodes.push({kind: 'opaque', source: source.slice(at, end), text: inner || 'URL', style: 'mono', visual: 'macro-text'});
+          at = end;
+          continue;
+        }
+      }
+      // Basic inline marks (\textbf, \textit, \emph, \underline, \uline)
+      const mark = marks[command.name];
+      if (mark && source[command.end] === '{') {
+        const end = groupEnd(source, command.end);
+        if (end !== null) {nodes.push({kind: mark, source: source.slice(at, end), command: command.name, children: parseInline(source.slice(command.end + 1, end - 1), depth + 1, options)}); at = end; continue;}
+      }
+      // Font & inline text wrapper commands (\texttt, \textsc, \textsuperscript, \sout, \Large{...}, ...)
+      if (fontCommands.has(command.name) && source[command.end] === '{') {
+        const end = groupEnd(source, command.end);
+        if (end !== null) {
+          const inner = source.slice(command.end + 1, end - 1);
+          if (!hasUnsafeCodeOutsideMath(inner, true)) {
+            const style = fontCommands.get(command.name);
+            nodes.push({
+              kind: 'opaque',
+              source: source.slice(at, end),
+              text: command.name,
+              command: command.name,
+              prefix: `\\${command.name}{`,
+              suffix: '}',
+              ...(style ? {style} : {}),
+              children: parseInline(inner, depth + 1, options)
+            });
+            at = end;
+            continue;
+          }
+        }
+      }
+      // Single-arg box wrappers (\fbox, \framebox, \mbox, \hbox, \makebox, \centerline, \leftline, \rightline, \smash)
+      const singleBox = singleArgBoxWrappers.get(command.name);
+      if (singleBox) {
+        const afterOpt = skipOptionalArgs(source, command.end, singleBox.maxOpt);
+        const contentStart = skipHorizontalSpace(source, afterOpt);
+        const contentEnd = contentStart < source.length && source[contentStart] === '{' ? groupEnd(source, contentStart) : null;
+        if (contentEnd !== null) {
+          const inner = source.slice(contentStart + 1, contentEnd - 1);
+          if (!hasUnsafeCodeOutsideMath(inner, true)) {
+            nodes.push({
+              kind: 'opaque',
+              source: source.slice(at, contentEnd),
+              text: command.name,
+              command: command.name,
+              prefix: source.slice(at, contentStart + 1),
+              suffix: '}',
+              ...(singleBox.box ? {box: singleBox.box} : {}),
+              children: parseInline(inner, depth + 1, options)
+            });
+            at = contentEnd;
+            continue;
+          }
+        }
+      }
+      // \textcolor[model]{color}{content}
+      if (command.name === 'textcolor') {
+        let cursor = skipHorizontalSpace(source, command.end);
+        const optEnd = source[cursor] === '[' ? groupEnd(source, cursor, '[', ']') : null;
+        if (optEnd !== null) cursor = skipHorizontalSpace(source, optEnd);
+        const colorEnd = source[cursor] === '{' ? groupEnd(source, cursor) : null;
+        if (colorEnd !== null) {
+          const colorName = source.slice(cursor + 1, colorEnd - 1);
+          const contentStart = skipHorizontalSpace(source, colorEnd);
+          const contentEnd = source[contentStart] === '{' ? groupEnd(source, contentStart) : null;
+          if (contentEnd !== null) {
+            const inner = source.slice(contentStart + 1, contentEnd - 1);
+            if (!hasUnsafeCodeOutsideMath(inner, true)) {
+              const color = safeColorValue(colorName);
+              nodes.push({
+                kind: 'opaque',
+                source: source.slice(at, contentEnd),
+                text: 'textcolor',
+                command: 'textcolor',
+                prefix: source.slice(at, contentStart + 1),
+                suffix: '}',
+                ...(color ? {color} : {}),
+                children: parseInline(inner, depth + 1, options)
+              });
+              at = contentEnd;
+              continue;
+            }
+          }
+        }
+      }
+      // Two-arg wrappers (\colorbox, \parbox, \raisebox, \scalebox, \rotatebox, \href, \hyperlink, \hypertarget)
+      const twoArg = twoArgWrappers.get(command.name);
+      if (twoArg) {
+        const afterPre = skipOptionalArgs(source, command.end, twoArg.preOpt);
+        const arg1Start = skipHorizontalSpace(source, afterPre);
+        const arg1End = arg1Start < source.length && source[arg1Start] === '{' ? groupEnd(source, arg1Start) : null;
+        if (arg1End !== null) {
+          const afterMid = skipOptionalArgs(source, arg1End, twoArg.midOpt);
+          const contentStart = skipHorizontalSpace(source, afterMid);
+          const contentEnd = contentStart < source.length && source[contentStart] === '{' ? groupEnd(source, contentStart) : null;
+          if (contentEnd !== null) {
+            const inner = source.slice(contentStart + 1, contentEnd - 1);
+            if (!hasUnsafeCodeOutsideMath(inner, true)) {
+              const background = twoArg.bgArg ? safeColorValue(source.slice(arg1Start + 1, arg1End - 1)) : undefined;
+              nodes.push({
+                kind: 'opaque',
+                source: source.slice(at, contentEnd),
+                text: command.name,
+                command: command.name,
+                prefix: source.slice(at, contentStart + 1),
+                suffix: '}',
+                ...(background ? {background} : {}),
+                children: parseInline(inner, depth + 1, options)
+              });
+              at = contentEnd;
+              continue;
+            }
+          }
+        }
+      }
+      // Three-arg wrappers (\fcolorbox, \resizebox, \resizebox*)
+      const threeArg = threeArgWrappers.get(command.name);
+      if (threeArg) {
+        const afterPre = skipOptionalArgs(source, command.end, threeArg.preOpt);
+        const arg1Start = skipHorizontalSpace(source, afterPre);
+        const arg1End = arg1Start < source.length && source[arg1Start] === '{' ? groupEnd(source, arg1Start) : null;
+        const arg2Start = arg1End !== null ? skipHorizontalSpace(source, arg1End) : -1;
+        const arg2End = arg2Start >= 0 && arg2Start < source.length && source[arg2Start] === '{' ? groupEnd(source, arg2Start) : null;
+        const contentStart = arg2End !== null ? skipHorizontalSpace(source, arg2End) : -1;
+        const contentEnd = contentStart >= 0 && contentStart < source.length && source[contentStart] === '{' ? groupEnd(source, contentStart) : null;
+        if (arg2End !== null && contentEnd !== null) {
+          const inner = source.slice(contentStart + 1, contentEnd - 1);
+          if (!hasUnsafeCodeOutsideMath(inner, true)) {
+            const background = threeArg.bgArg ? safeColorValue(source.slice(arg2Start + 1, arg2End - 1)) : undefined;
+            nodes.push({
+              kind: 'opaque',
+              source: source.slice(at, contentEnd),
+              text: command.name,
+              command: command.name,
+              prefix: source.slice(at, contentStart + 1),
+              suffix: '}',
+              ...(threeArg.frame ? {box: 'frame' as const} : {}),
+              ...(background ? {background} : {}),
+              children: parseInline(inner, depth + 1, options)
+            });
+            at = contentEnd;
+            continue;
+          }
+        }
+      }
+      // \texorpdfstring{tex}{pdf}
+      if (command.name === 'texorpdfstring') {
+        const arg1Start = skipHorizontalSpace(source, command.end);
+        const arg1End = arg1Start < source.length && source[arg1Start] === '{' ? groupEnd(source, arg1Start) : null;
+        const arg2Start = arg1End !== null ? skipHorizontalSpace(source, arg1End) : -1;
+        const arg2End = arg2Start >= 0 && arg2Start < source.length && source[arg2Start] === '{' ? groupEnd(source, arg2Start) : null;
+        if (arg1End !== null && arg2End !== null) {
+          const inner = source.slice(arg1Start + 1, arg1End - 1);
+          if (!hasUnsafeCodeOutsideMath(inner, true)) {
+            nodes.push({
+              kind: 'opaque',
+              source: source.slice(at, arg2End),
+              text: 'texorpdfstring',
+              command: 'texorpdfstring',
+              prefix: source.slice(at, arg1Start + 1),
+              suffix: source.slice(arg1End - 1, arg2End),
+              children: parseInline(inner, depth + 1, options)
+            });
+            at = arg2End;
+            continue;
+          }
+        }
+      }
+      // Preamble-learned invisible, 0-arg text, and 1-arg styling wrapper macros
+      if (preamble) {
+        if (preamble.invisibleMacros.has(command.name)) {
+          const end = source.startsWith('{}', command.end) ? command.end + 2 : command.end;
+          nodes.push({kind: 'opaque', source: source.slice(at, end), spacing: true});
+          at = end;
+          continue;
+        }
+        const resolvedText = preamble.inlineTextMacros.get(command.name);
+        if (resolvedText !== undefined) {
+          const end = source.startsWith('{}', command.end) ? command.end + 2 : command.end;
+          nodes.push({kind: 'opaque', source: source.slice(at, end), text: resolvedText, visual: 'macro-text'});
+          at = end;
+          continue;
+        }
+        const dynWrapper = preamble.inlineWrapperMacros.get(command.name);
+        if (dynWrapper) {
+          const contentStart = skipHorizontalSpace(source, command.end);
+          const contentEnd = contentStart < source.length && source[contentStart] === '{' ? groupEnd(source, contentStart) : null;
+          if (contentEnd !== null) {
+            const inner = source.slice(contentStart + 1, contentEnd - 1);
+            if (!hasUnsafeCodeOutsideMath(inner, true)) {
+              nodes.push({
+                kind: 'opaque',
+                source: source.slice(at, contentEnd),
+                text: command.name,
+                command: command.name,
+                prefix: source.slice(at, contentStart + 1),
+                suffix: '}',
+                ...(dynWrapper.style ? {style: dynWrapper.style} : {}),
+                ...(dynWrapper.color ? {color: dynWrapper.color} : {}),
+                ...(dynWrapper.box ? {box: dynWrapper.box} : {}),
+                children: parseInline(inner, depth + 1, options)
+              });
+              at = contentEnd;
+              continue;
+            }
+          }
+        }
+      }
+      // Inline page breaks stay hidden while keeping label metadata
+      if (command.name === 'newpage' || command.name === 'clearpage' || command.name === 'cleardoublepage') {
+        nodes.push({kind: 'opaque', source: source.slice(at, command.end), text: 'Page break', spacing: true});
+        at = command.end;
+        continue;
       }
       const spacingEnd = inlineSpacingEnd(source, command);
       if (spacingEnd !== null) {
@@ -281,17 +729,54 @@ export function parseInline(source: string, depth = 0): InlineNode[] {
         at = spacingEnd;
         continue;
       }
-      const end = inlineCommandEnd(source, command);
-      const labels: Record<string, string> = {cite: 'Citation', citep: 'Citation', citet: 'Citation', ref: 'Reference', eqref: 'Reference', label: 'Label', includegraphics: 'Image', input: 'Included file', include: 'Included file', maketitle: 'Document title', tableofcontents: 'Table of contents', clearpage: 'Page break', newpage: 'Page break', '\\': 'Line break'};
-      const graphic = /^includegraphics\*?$/.test(command.name) ? graphicAt(source, command.end) : undefined;
+      const registerEnd = texRegisterAssignmentEnd(source, command);
+      if (registerEnd !== null) {
+        nodes.push({kind: 'opaque', source: source.slice(at, registerEnd), spacing: true, setting: true});
+        at = registerEnd;
+        continue;
+      }
+      const layoutDeclEnd = declarationCommandEnd(source, command, layoutDeclarationCommands);
+      if (layoutDeclEnd !== null) {
+        nodes.push({kind: 'opaque', source: source.slice(at, layoutDeclEnd), spacing: true, setting: true});
+        at = layoutDeclEnd;
+        continue;
+      }
+      const inlineDeclEnd = declarationCommandEnd(source, command, inlineDeclarationCommands);
+      if (inlineDeclEnd !== null) {
+        nodes.push({kind: 'opaque', source: source.slice(at, inlineDeclEnd), spacing: true});
+        at = inlineDeclEnd;
+        continue;
+      }
+      const examEnd = examCommandEnd(source, command, source.length, preamble);
+      const end = examEnd ?? inlineCommandEnd(source, command);
+      const labels: Record<string, string> = {
+        cite: 'Citation', citep: 'Citation', citet: 'Citation', parencite: 'Citation', textcite: 'Citation', autocite: 'Citation',
+        ref: 'Reference', eqref: 'Reference', pageref: 'Reference', autoref: 'Reference', cref: 'Reference', Cref: 'Reference', nameref: 'Reference',
+        label: 'Label', includegraphics: 'Image', input: 'Included file', include: 'Included file',
+        maketitle: 'Document title', tableofcontents: 'Table of contents', clearpage: 'Page break', newpage: 'Page break', '\\': 'Line break'
+      };
+      const graphic = /^includegraphics\*?$/.test(command.name)
+        ? graphicAt(source, command.end)
+        : isExamFigureCommand(command.name, preamble)
+          ? graphicAt(source, command.end, true)
+          : undefined;
       nodes.push({kind: 'opaque', source: source.slice(at, end), text: graphic ? 'Image' : labels[command.name] ?? command.name, ...(graphic ? {graphic} : {})}); at = end; continue;
     }
     if (source.startsWith('{[}', at)) {
       flush(); nodes.push({kind: 'text', source: '{[}', text: '['}); at += 3; continue;
     }
     if ('{}&#_^'.includes(character)) {
-      // Bare grouping and alignment syntax may affect surrounding text: keep it opaque.
-      flush(); const end = character === '{' ? groupEnd(source, at) ?? source.length : at + 1;
+      // Unwrap safe balanced `{...}` groups so their real content renders; keep unsafe/stray syntax hidden in Visual Mode.
+      flush();
+      const end = character === '{' ? groupEnd(source, at) ?? source.length : at + 1;
+      if (character === '{' && end <= source.length && source[end - 1] === '}') {
+        const grouped = parseBracedGroup(source, at, end, depth, options);
+        if (grouped) {
+          nodes.push(grouped);
+          at = end;
+          continue;
+        }
+      }
       nodes.push({kind: 'opaque', source: source.slice(at, end), text: 'LaTeX'}); at = end; continue;
     }
     plain += character; at++;
@@ -304,6 +789,10 @@ function hasUnsafeInlineMacro(nodes: InlineNode[]): boolean {
     if (node.kind === 'text') continue;
     if (node.kind === 'opaque') {
       if (node.text === 'Comment') continue;
+      if (node.text === 'Equation') {
+        if (unsafeMathMacroPattern.test(node.source)) return true;
+        continue;
+      }
       if (node.children) {
         if (hasUnsafeInlineMacro(node.children)) return true;
         continue;
@@ -335,7 +824,6 @@ function structuralBlock(source: string, from: number, to: number, command: {nam
   }
   const following = skipHorizontalSpace(source, end, to);
   if (following < to && !/[\r\n%]/.test(source[following]!)) {
-    // Keep commands embedded in prose opaque. Block commands can share a line.
     const next = commandAt(source, following, to)?.name.replace(/\*$/, '');
     if (!next || (!structuralCommands.has(next) && !headingCommands.has(next) && next !== 'begin')) return null;
   }
@@ -343,6 +831,23 @@ function structuralBlock(source: string, from: number, to: number, command: {nam
     ...protectedBlock(from, end, label),
     ...(label === 'Included file' && argument && !/[{}\r\n]/.test(argument) ? {includedPath: argument} : {})
   };
+}
+
+function examHeadingBlock(source: string, from: number, to: number, command: {name: string; end: number}, preamble?: ExamPreambleInfo): VisualBlock | null {
+  if (examZeroArgPartCommands.has(command.name)) {
+    const following = skipHorizontalSpace(source, command.end, to);
+    if (following < to && !/[\r\n%]/.test(source[following]!)) return null;
+    return protectedBlock(from, command.end, examZeroArgPartCommands.get(command.name)!);
+  }
+  if (!getExamHeadingSpec(command.name, preamble)) return null;
+  let contentStart = skipHorizontalSpace(source, command.end, to);
+  const optEnd = groupEnd(source, contentStart, '[', ']', to);
+  if (optEnd !== null) contentStart = skipHorizontalSpace(source, optEnd, to);
+  const end = groupEnd(source, contentStart, '{', '}', to);
+  if (end === null || end > to) return null;
+  const afterArg = skipHorizontalSpace(source, end, to);
+  if (afterArg < to && (source[afterArg] === '{' || !/[\r\n%]/.test(source[afterArg]!))) return null;
+  return {kind: 'heading', from, to: end, contentFrom: contentStart + 1, contentTo: end - 1, command: command.name};
 }
 
 function blockCaption(source: string): string | undefined {
@@ -355,8 +860,139 @@ function blockCaption(source: string): string | undefined {
   return nodes.every(node => node.kind === 'text') ? nodes.map(node => node.text).join('') : undefined;
 }
 
-function parseBody(source: string, from: number, to: number): VisualBlock[] {
+function isSettingOrMacroStart(source: string, at: number, to: number): boolean {
+  const cmd = commandAt(source, at, to);
+  if (!cmd) return false;
+  return layoutDeclarationCommands.has(cmd.name)
+    || texRegisterCommands.has(cmd.name)
+    || lineMacroDefinitionCommands.has(cmd.name);
+}
+
+function isExamSubpartStart(source: string, at: number, to: number, preamble?: ExamPreambleInfo): boolean {
+  if (at >= to || source[at] !== '\\') return false;
+  if (source.startsWith('\\begin{', at)) {
+    const env = environmentEnd(source, at, 0, to);
+    if (!env?.closed) return false;
+    if (getQuestionEnvironmentSpec(env.name, preamble)) return false;
+    return examChoiceEnvironments.has(env.name)
+      || isExamSolutionEnvironment(env.name, preamble)
+      || env.name === 'tikzpicture'
+      || env.name === 'center'
+      || env.name === 'enumerate'
+      || env.name === 'multicols'
+      || env.name === 'tabular'
+      || env.name === 'tabularx';
+  }
+  const cmd = commandAt(source, at, to);
+  if (!cmd) return false;
+  return Boolean(
+    getChoiceCommandSpec(cmd.name, preamble)
+    || isExamShortAnswerCommand(cmd.name, preamble)
+    || isExamSolutionCommand(cmd.name, preamble)
+    || isExamFigureCommand(cmd.name, preamble)
+    || probeHeuristicChoiceEnd(source, cmd, to, preamble) !== null
+  );
+}
+
+function looksLikeQuestionContinuation(source: string, peek: number, to: number, preamble?: ExamPreambleInfo): boolean {
+  if (peek >= to) return false;
+  if (source[peek] === '%') return false;
+  if (matchPlainExamQuestionStart(source, peek, to)) return false;
+  if (isSettingOrMacroStart(source, peek, to)) return false;
+  if (source[peek] === '\\') {
+    const cmd = commandAt(source, peek, to);
+    if (cmd) {
+      if (headingCommands.has(cmd.name.replace(/\*$/, ''))) return false;
+      if (getQuestionCommandSpec(cmd.name, preamble)) return false;
+      if (getExamHeadingSpec(cmd.name, preamble) || examZeroArgPartCommands.has(cmd.name)) return false;
+      if (structuralCommands.has(cmd.name)) return false;
+    }
+    if (source.startsWith('\\begin{', peek)) {
+      const env = environmentEnd(source, peek, 0, to);
+      if (env && getQuestionEnvironmentSpec(env.name, preamble)) return false;
+    }
+  }
+  const previewPlain = source.slice(peek, Math.min(to, peek + 120))
+    .replace(/\\[a-zA-Z]+\*?(?:\[[^\]]*\])?/g, ' ')
+    .replace(/[{}]/g, '')
+    .trim();
+  if (/^(?:ĐỀ\s+(?:SỐ\s+)?\d+|PHẦN\s+[IVX\d]+|BÀI\s+KIỂM\s+TRA|HẾT\b)/i.test(previewPlain)) return false;
+
+  // Scan up to the next blank line to see if this continuation leads directly into choices/shortans/solution.
+  for (let pos = peek; pos < to;) {
+    const ch = source[pos]!;
+    if (ch === '\n' || ch === '\r') {
+      blankLinePattern.lastIndex = pos;
+      if (blankLinePattern.test(source) && blankLinePattern.lastIndex <= to) {
+        let afterBlank = blankLinePattern.lastIndex;
+        while (afterBlank < to && /\s/.test(source[afterBlank]!)) afterBlank++;
+        return isExamSubpartStart(source, afterBlank, to, preamble);
+      }
+    }
+    if (ch === '%' && !escaped(source, pos)) {
+      const nl = source.indexOf('\n', pos);
+      pos = nl < 0 || nl >= to ? to : nl + 1;
+      continue;
+    }
+    if (ch === '$' || source.startsWith('\\(', pos) || source.startsWith('\\[', pos)) {
+      pos = mathEnd(source, pos, to);
+      continue;
+    }
+    if (ch === '{') {
+      pos = groupEnd(source, pos, '{', '}', to) ?? to;
+      continue;
+    }
+    if (ch === '\\') {
+      if (source.startsWith('\\begin{', pos)) {
+        const env = environmentEnd(source, pos, 0, to);
+        if (!env?.closed || getQuestionEnvironmentSpec(env.name, preamble)) return false;
+        if (examChoiceEnvironments.has(env.name) || isExamSolutionEnvironment(env.name, preamble) || env.name === 'enumerate' || env.name === 'multicols') {
+          return true;
+        }
+        pos = env.end;
+        continue;
+      }
+      const cmd = commandAt(source, pos, to);
+      if (cmd) {
+        if (getQuestionCommandSpec(cmd.name, preamble) || headingCommands.has(cmd.name.replace(/\*$/, ''))) return false;
+        if (getChoiceCommandSpec(cmd.name, preamble) || isExamShortAnswerCommand(cmd.name, preamble)
+          || isExamSolutionCommand(cmd.name, preamble) || probeHeuristicChoiceEnd(source, cmd, to, preamble) !== null) {
+          return true;
+        }
+        pos = inlineCommandEnd(source, cmd, to);
+        continue;
+      }
+    }
+    pos++;
+  }
+  return false;
+}
+
+function minipageBodyStart(source: string, innerFrom: number, innerTo: number): number | null {
+  let cursor = skipHorizontalSpace(source, innerFrom, innerTo);
+  for (let optCount = 0; optCount < 3 && cursor < innerTo && source[cursor] === '['; optCount++) {
+    const optEnd = groupEnd(source, cursor, '[', ']', innerTo);
+    if (optEnd === null) return null;
+    cursor = skipHorizontalSpace(source, optEnd, innerTo);
+  }
+  const widthEnd = groupEnd(source, cursor, '{', '}', innerTo);
+  return widthEnd !== null && widthEnd <= innerTo ? widthEnd : null;
+}
+
+function skipEnvOptionalArg(source: string, innerFrom: number, innerTo: number): {bodyFrom: number; optText?: string} {
+  const start = skipHorizontalSpace(source, innerFrom, innerTo);
+  if (start < innerTo && source[start] === '[') {
+    const optEnd = groupEnd(source, start, '[', ']', innerTo);
+    if (optEnd !== null && optEnd <= innerTo && !/(?:\r?\n[ \t]*\r?\n|\\(?:begin|end)\{)/.test(source.slice(start + 1, optEnd - 1))) {
+      return {bodyFrom: optEnd, optText: source.slice(start + 1, optEnd - 1).trim()};
+    }
+  }
+  return {bodyFrom: innerFrom};
+}
+
+function parseBody(source: string, from: number, to: number, preamble?: ExamPreambleInfo): VisualBlock[] {
   const blocks: VisualBlock[] = [];
+  const deferredPlainQuestions: Array<{blockIndex: number; exam: VisualExamQuestion}> = [];
   let at = from;
   while (at < to) {
     if (/\s/.test(source[at]!)) {at++; continue;}
@@ -375,6 +1011,12 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
         blocks.push({kind: 'heading', from: start, to: end, contentFrom: contentStart + 1, contentTo: end - 1, command: command.name}); at = end; continue;
       }
     }
+    const examHeading = command && examHeadingBlock(source, start, to, command, preamble);
+    if (examHeading) {
+      blocks.push(examHeading);
+      at = examHeading.to;
+      continue;
+    }
     const standalone = command && structuralBlock(source, start, to, command);
     if (standalone) {
       blocks.push(standalone);
@@ -385,12 +1027,202 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
       const environment = environmentEnd(source, at, 0, to);
       if (environment) {
         const {name, end, innerFrom, innerTo, closed} = environment;
-        if (closed && ['abstract', 'quote', 'quotation', 'center'].includes(name)) {
-          const children = parseBody(source, innerFrom, innerTo);
-          if (children.length) {blocks.push(...children.map(block => ({...block, container: name}))); at = end; continue;}
+        if (closed && getQuestionEnvironmentSpec(name, preamble)) {
+          const exam = parseExamQuestionBlock(source, start, end, undefined, preamble);
+          if (exam) {
+            blocks.push({
+              kind: 'protected',
+              from: start,
+              to: end,
+              contentFrom: exam.stemFrom,
+              contentTo: exam.stemTo,
+              label: 'Question',
+              exam
+            });
+            at = end;
+            continue;
+          }
+        }
+        if (closed && name === 'questions') {
+          const inner = source.slice(innerFrom, innerTo);
+          const markers: number[] = [];
+          for (let position = 0; position < inner.length;) {
+            if (inner[position] === '%' && !escaped(inner, position)) {
+              const nl = inner.indexOf('\n', position);
+              position = nl < 0 ? inner.length : nl + 1;
+              continue;
+            }
+            if (inner[position] === '{') {position = groupEnd(inner, position) ?? inner.length; continue;}
+            if (inner[position] === '$' || inner.startsWith('\\(', position) || inner.startsWith('\\[', position)) {
+              position = mathEnd(inner, position);
+              continue;
+            }
+            if (inner.startsWith('\\begin{', position)) {
+              const nested = environmentEnd(inner, position);
+              position = nested ? nested.end : inner.length;
+              continue;
+            }
+            if (inner[position] === '\\') {
+              const token = commandAt(inner, position);
+              if (token?.name === 'question') {
+                markers.push(innerFrom + position);
+                position = token.end;
+                continue;
+              }
+              if (token) {position = inlineCommandEnd(inner, token); continue;}
+            }
+            position++;
+          }
+          if (markers.length && !source.slice(innerFrom, markers[0]!).trim()) {
+            let allParsed = true;
+            const parsedBlocks: VisualBlock[] = [];
+            for (let i = 0; i < markers.length; i++) {
+              const qFrom = markers[i]!;
+              const rawEnd = i + 1 < markers.length ? markers[i + 1]! : innerTo;
+              const qTo = qFrom + source.slice(qFrom, rawEnd).trimEnd().length;
+              const exam = parseExamQuestionBlock(source, qFrom, qTo, undefined, preamble);
+              if (!exam) {allParsed = false; break;}
+              parsedBlocks.push({
+                kind: 'protected',
+                from: qFrom,
+                to: qTo,
+                contentFrom: exam.stemFrom,
+                contentTo: exam.stemTo,
+                label: 'Question',
+                list: 'questions',
+                listFrom: start,
+                listTo: end,
+                exam
+              });
+            }
+            if (allParsed && parsedBlocks.length) {
+              blocks.push(...parsedBlocks);
+              at = end;
+              continue;
+            }
+          }
+        }
+        if (closed && unwrappedContainerEnvironments.has(name)) {
+          const children = parseBody(source, innerFrom, innerTo, preamble);
+          if (children.length && children.every(child => child.label !== 'Incomplete LaTeX block')) {
+            const container = ['abstract', 'quote', 'quotation', 'center'].includes(name) ? name : undefined;
+            blocks.push(...children.map(block => (container && !block.container ? {...block, container} : block)));
+            at = end;
+            continue;
+          }
+        }
+        if (closed && optionalArgContainerEnvironments.has(name)) {
+          const {bodyFrom} = skipEnvOptionalArg(source, innerFrom, innerTo);
+          const children = parseBody(source, bodyFrom, innerTo, preamble);
+          if (children.length && children.every(child => child.label !== 'Incomplete LaTeX block')) {
+            blocks.push(...children);
+            at = end;
+            continue;
+          }
+        }
+        if (closed && name === 'multicols') {
+          const colStart = skipHorizontalSpace(source, innerFrom, innerTo);
+          const colEnd = colStart < innerTo && source[colStart] === '{' ? groupEnd(source, colStart, '{', '}', innerTo) : null;
+          if (colEnd !== null) {
+            const {bodyFrom} = skipEnvOptionalArg(source, colEnd, innerTo);
+            const children = parseBody(source, bodyFrom, innerTo, preamble);
+            if (children.length && children.every(child => child.label !== 'Incomplete LaTeX block')) {
+              blocks.push(...children);
+              at = end;
+              continue;
+            }
+          }
+        }
+        if (closed && name === 'minipage') {
+          const bodyStart = minipageBodyStart(source, innerFrom, innerTo);
+          if (bodyStart !== null) {
+            const children = parseBody(source, bodyStart, innerTo, preamble);
+            if (children.length && children.every(child => child.label !== 'Incomplete LaTeX block')) {
+              blocks.push(...children.map(block => ({...block, container: 'minipage'})));
+              at = end;
+              continue;
+            }
+          }
         }
         if (closed && (name === 'itemize' || name === 'enumerate')) {
-          const inner = source.slice(innerFrom, innerTo);
+          const {bodyFrom: listInnerFrom, optText} = skipEnvOptionalArg(source, innerFrom, innerTo);
+          // Recognize \begin{enumerate}[label=\textbf{Câu \arabic*.}] as an exam questions list!
+          const enumQuestionMatch = name === 'enumerate' && optText
+            ? /(?:Câu|Bài|Ví\s*dụ|Question|Problem)/i.exec(optText)?.[0]
+            : undefined;
+          if (enumQuestionMatch) {
+            const listInner = source.slice(listInnerFrom, innerTo);
+            const markers: Array<{at: number; end: number}> = [];
+            for (let position = 0; position < listInner.length;) {
+              if (listInner[position] === '%' && !escaped(listInner, position)) {
+                const nl = listInner.indexOf('\n', position);
+                position = nl < 0 ? listInner.length : nl + 1;
+                continue;
+              }
+              if (listInner[position] === '{') {position = groupEnd(listInner, position) ?? listInner.length; continue;}
+              if (listInner[position] === '$' || listInner.startsWith('\\(', position) || listInner.startsWith('\\[', position)) {
+                position = mathEnd(listInner, position);
+                continue;
+              }
+              if (listInner.startsWith('\\begin{', position)) {
+                const nested = environmentEnd(listInner, position);
+                position = nested ? nested.end : listInner.length;
+                continue;
+              }
+              if (listInner[position] === '\\') {
+                const token = commandAt(listInner, position);
+                if (token?.name === 'item') {
+                  markers.push({at: listInnerFrom + position, end: listInnerFrom + skipHorizontalSpace(listInner, token.end)});
+                  position = token.end;
+                  continue;
+                }
+                if (token) {position = inlineCommandEnd(listInner, token); continue;}
+              }
+              position++;
+            }
+            if (markers.length && !source.slice(listInnerFrom, markers[0]!.at).trim()) {
+              const lower = enumQuestionMatch.toLowerCase();
+              const qKind = lower.startsWith('bài') || lower === 'problem' ? 'exercise' : lower.startsWith('ví') ? 'example' : 'question';
+              const qLabel = lower.startsWith('bài') ? 'Bài' : lower.startsWith('ví') ? 'Ví dụ' : lower === 'question' ? 'Question' : lower === 'problem' ? 'Problem' : 'Câu';
+              const qCounter = lower.startsWith('bài') ? 'bai' : lower.startsWith('ví') ? 'vd' : lower;
+              let allParsed = true;
+              const parsedBlocks: VisualBlock[] = [];
+              for (let i = 0; i < markers.length; i++) {
+                const qFrom = markers[i]!.at;
+                const rawEnd = i + 1 < markers.length ? markers[i + 1]!.at : innerTo;
+                const qTo = qFrom + source.slice(qFrom, rawEnd).trimEnd().length;
+                const exam = parseExamQuestionBlock(source, qFrom, qTo, {
+                  syntax: 'command',
+                  marker: 'item',
+                  kind: qKind,
+                  labelPrefix: qLabel,
+                  counter: qCounter,
+                  bodyFrom: markers[i]!.end,
+                  bodyTo: qTo
+                }, preamble);
+                if (!exam) {allParsed = false; break;}
+                parsedBlocks.push({
+                  kind: 'protected',
+                  from: qFrom,
+                  to: qTo,
+                  contentFrom: exam.stemFrom,
+                  contentTo: exam.stemTo,
+                  label: 'Question',
+                  list: 'questions',
+                  listFrom: start,
+                  listTo: end,
+                  exam
+                });
+              }
+              if (allParsed && parsedBlocks.length) {
+                blocks.push(...parsedBlocks);
+                at = end;
+                continue;
+              }
+            }
+          }
+
+          const inner = source.slice(listInnerFrom, innerTo);
           const items: {index: number; length: number}[] = [];
           let hasUnsupportedItemSyntax = false;
           for (let position = 0; position < inner.length;) {
@@ -416,13 +1248,12 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
             }
             position++;
           }
-          // Nested lists, custom labels, options and unescaped comments remain intact as a protected block.
           const hasUnescapedPercent = /(?:^|[^\\])(?:\\\\)*%/.test(inner);
           const hasNestedBegin = /(?:^|[^\\])(?:\\\\)*\\begin\b/.test(inner);
           if (!hasUnsupportedItemSyntax && !hasUnescapedPercent && !hasNestedBegin && items.length && !inner.slice(0, items[0]!.index).trim()) {
             items.forEach((item, index) => {
-              const itemFrom = innerFrom + item.index;
-              const itemTo = index + 1 < items.length ? innerFrom + items[index + 1]!.index : innerTo;
+              const itemFrom = listInnerFrom + item.index;
+              const itemTo = index + 1 < items.length ? listInnerFrom + items[index + 1]!.index : innerTo;
               const contentFrom = itemFrom + item.length;
               const contentTo = contentFrom + source.slice(contentFrom, itemTo).trimEnd().length;
               blocks.push({kind: 'item', from: itemFrom, to: itemTo, contentFrom, contentTo, list: name, listFrom: start, listTo: end});
@@ -439,22 +1270,69 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
     if (source.startsWith('\\[', at) || source.startsWith('$$', at)) {
       at = mathEnd(source, at, to); blocks.push(protectedBlock(start, at, 'Equation')); continue;
     }
+
+    const questionCmdSpec = command ? getQuestionCommandSpec(command.name, preamble) : undefined;
+    const plainQuestion = !questionCmdSpec ? matchPlainExamQuestionStart(source, start, to) : null;
+    const startsExamQuestion = Boolean(questionCmdSpec || plainQuestion);
+    const startsSettings = isSettingOrMacroStart(source, start, to);
+    const startsMacroDef = Boolean(command && lineMacroDefinitionCommands.has(command.name));
+    let sawExamSubpart = false;
+
     // Stop at paragraph boundaries, display math or structural commands outside groups.
     while (at < to) {
       const ch = source[at];
       if (at > start) {
-        if ((ch === '\\' && source[at + 1] === '[') || (ch === '$' && source[at + 1] === '$')) break;
+        if (!startsExamQuestion && ((ch === '\\' && source[at + 1] === '[') || (ch === '$' && source[at + 1] === '$'))) break;
         if (ch === '\n' || ch === '\r') {
           blankLinePattern.lastIndex = at;
-          if (blankLinePattern.test(source) && blankLinePattern.lastIndex <= to) break;
+          if (blankLinePattern.test(source) && blankLinePattern.lastIndex <= to) {
+            if (startsExamQuestion) {
+              let peek = blankLinePattern.lastIndex;
+              while (peek < to && /\s/.test(source[peek]!)) peek++;
+              if (isExamSubpartStart(source, peek, to, preamble) || (!sawExamSubpart && looksLikeQuestionContinuation(source, peek, to, preamble))) {
+                at = peek;
+                continue;
+              }
+            }
+            break;
+          }
+          if (startsSettings && isNewLineStart(source, start, at + 1)) {
+            const nextLine = skipHorizontalSpace(source, ch === '\r' && source[at + 1] === '\n' ? at + 2 : at + 1, to);
+            if (nextLine < to && source[nextLine] !== '\r' && source[nextLine] !== '\n') {
+              const nextIsSetting = isSettingOrMacroStart(source, nextLine, to);
+              const nextIsMacroDef = Boolean(commandAt(source, nextLine, to) && lineMacroDefinitionCommands.has(commandAt(source, nextLine, to)!.name));
+              if (!nextIsSetting || startsMacroDef !== nextIsMacroDef) break;
+            }
+          }
         }
         if (ch === '\\') {
+          if (startsExamQuestion && source.startsWith('\\begin{', at)) {
+            const env = environmentEnd(source, at, 0, to);
+            if (env?.closed && !getQuestionEnvironmentSpec(env.name, preamble) && (examInnerEnvironments.has(env.name) || isExamSolutionEnvironment(env.name, preamble))) {
+              if (examChoiceEnvironments.has(env.name) || isExamSolutionEnvironment(env.name, preamble)) sawExamSubpart = true;
+              at = env.end;
+              continue;
+            }
+            break;
+          }
           blockBreakCommandPattern.lastIndex = at;
           if (blockBreakCommandPattern.test(source) && blockBreakCommandPattern.lastIndex <= to) break;
           if (isNewLineStart(source, start, at)) {
+            if (matchPlainExamQuestionStart(source, at, to)) break;
             const candidate = commandAt(source, at, to);
-            if (candidate && structuralCommands.has(candidate.name) && structuralBlock(source, at, to, candidate)) break;
+            if (candidate) {
+              if (structuralCommands.has(candidate.name) && structuralBlock(source, at, to, candidate)) break;
+              if (getQuestionCommandSpec(candidate.name, preamble)) break;
+              if (getExamHeadingSpec(candidate.name, preamble) || examZeroArgPartCommands.has(candidate.name)) {
+                if (examHeadingBlock(source, at, to, candidate, preamble)) break;
+              }
+              if (!startsSettings && isSettingOrMacroStart(source, at, to)) break;
+              if (startsSettings && startsMacroDef && !lineMacroDefinitionCommands.has(candidate.name)) break;
+            }
           }
+        }
+        if (ch === '{' && isNewLineStart(source, start, at) && matchPlainExamQuestionStart(source, at, to)) {
+          break;
         }
       }
       if (ch === '%') {const newline = source.indexOf('\n', at); at = newline < 0 || newline >= to ? to : newline + 1; continue;}
@@ -463,6 +1341,27 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
       if (ch === '\\') {
         const token = commandAt(source, at, to);
         if (token) {
+          if (startsExamQuestion && at === start && questionCmdSpec) {
+            at = token.end;
+            continue;
+          }
+          const examEnd = examCommandEnd(source, token, to, preamble, startsExamQuestion);
+          if (examEnd !== null) {
+            if (getChoiceCommandSpec(token.name, preamble) || isExamShortAnswerCommand(token.name, preamble) || probeHeuristicChoiceEnd(source, token, to, preamble) !== null) {
+              sawExamSubpart = true;
+            }
+            at = examEnd;
+            continue;
+          }
+          if (startsExamQuestion && token.name === 'question') {
+            at = token.end;
+            const optStart = skipArgGap(source, at, to);
+            if (optStart < to && source[optStart] === '[') {
+              const optEnd = groupEnd(source, optStart, '[', ']', to);
+              if (optEnd !== null) at = optEnd;
+            }
+            continue;
+          }
           at = inlineCommandEnd(source, token, to); continue;
         }
       }
@@ -470,25 +1369,99 @@ function parseBody(source: string, from: number, to: number): VisualBlock[] {
     }
     const end = start + source.slice(start, at).trimEnd().length;
     if (end > start) {
+      if (questionCmdSpec || sawExamSubpart) {
+        const exam = plainQuestion
+          ? parseExamQuestionBlock(source, start, end, {
+              syntax: 'command',
+              marker: '',
+              kind: plainQuestion.kind,
+              labelPrefix: plainQuestion.labelPrefix,
+              counter: plainQuestion.counter,
+              explicitNumber: plainQuestion.explicitNumber,
+              bodyFrom: plainQuestion.bodyFrom,
+              bodyTo: end
+            }, preamble)
+          : parseExamQuestionBlock(source, start, end, undefined, preamble);
+        if (exam) {
+          blocks.push({
+            kind: 'protected',
+            from: start,
+            to: end,
+            contentFrom: exam.stemFrom,
+            contentTo: exam.stemTo,
+            label: 'Question',
+            exam
+          });
+          if (at === start) at++;
+          continue;
+        }
+      } else if (plainQuestion) {
+        const exam = parseExamQuestionBlock(source, start, end, {
+          syntax: 'command',
+          marker: '',
+          kind: plainQuestion.kind,
+          labelPrefix: plainQuestion.labelPrefix,
+          counter: plainQuestion.counter,
+          explicitNumber: plainQuestion.explicitNumber,
+          bodyFrom: plainQuestion.bodyFrom,
+          bodyTo: end
+        }, preamble);
+        if (exam && (exam.choices || exam.shortAnswer || exam.solution || exam.figures.length > 0)) {
+          blocks.push({
+            kind: 'protected',
+            from: start,
+            to: end,
+            contentFrom: exam.stemFrom,
+            contentTo: exam.stemTo,
+            label: 'Question',
+            exam
+          });
+          if (at === start) at++;
+          continue;
+        }
+        if (exam) {
+          deferredPlainQuestions.push({blockIndex: blocks.length, exam});
+        }
+      }
       const raw = source.slice(start, end);
-      const nodes = parseInline(raw);
-      // Commands which change TeX interpretation must never be edited as prose.
+      const nodes = parseInline(raw, 0, preamble ? {preamble} : undefined);
       const unsafe = hasUnsafeInlineMacro(nodes);
-      const onlyOpaque = nodes.every(node => node.kind === 'opaque' && node.text !== 'Equation' && !node.children?.length);
-      const onlySpacing = nodes.some(node => node.spacing) && nodes.every(node =>
-        node.spacing || node.text === 'Comment' || (node.kind === 'text' && !node.text?.trim()));
-      const label = unsafe ? 'LaTeX block' : onlySpacing ? 'Layout spacing'
+      const onlySettings = nodes.some(node => node.setting) && nodes.every(node =>
+        node.spacing || node.setting || node.text === 'Comment' || (node.kind === 'text' && !node.text?.trim()));
+      const onlySpacing = nodes.some(node => node.spacing || node.text === 'Line break') && nodes.every(node =>
+        node.spacing || node.text === 'Comment' || node.text === 'Line break' || (node.kind === 'text' && !node.text?.trim()));
+      const onlyOpaque = nodes.every(node => node.kind === 'opaque' && node.text !== 'Equation' && !node.children?.length && !node.visual);
+      const label = unsafe ? 'LaTeX block' : onlySettings ? 'Document settings' : onlySpacing ? 'Layout spacing'
         : onlyOpaque ? nodes.find(node => !node.spacing)?.text ?? 'LaTeX block' : undefined;
       blocks.push(label ? protectedBlock(start, end, label) : {kind: 'paragraph', from: start, to: end, contentFrom: start, contentTo: end});
     }
     if (at === start) at++;
   }
+
+  // Promote bare plain-text questions (\textbf{Câu 1.} without choices) when the document clearly contains exam questions
+  if (deferredPlainQuestions.length > 0) {
+    const existingExamCount = blocks.filter(block => Boolean(block.exam)).length;
+    if (existingExamCount > 0 || deferredPlainQuestions.length >= 2) {
+      for (const candidate of deferredPlainQuestions) {
+        const block = blocks[candidate.blockIndex];
+        if (!block) continue;
+        blocks[candidate.blockIndex] = {
+          kind: 'protected',
+          from: block.from,
+          to: block.to,
+          contentFrom: candidate.exam.stemFrom,
+          contentTo: candidate.exam.stemTo,
+          label: 'Question',
+          exam: candidate.exam
+        };
+      }
+    }
+  }
+
   return blocks;
 }
 
-export function parseVisualDocument(source: string): VisualDocument {
-  // Locate document boundaries using the same structural scanner as the body.
-  // This skips comments, macro arguments and verbatim environments in the preamble.
+export function parseVisualDocument(source: string, preambleOverride?: ExamPreambleInfo): VisualDocument {
   let bodyFrom = 0, bodyTo = source.length;
   let found = false, complete = true, hasPreambleCommand = false;
   for (let at = 0; at < source.length;) {
@@ -517,10 +1490,10 @@ export function parseVisualDocument(source: string): VisualDocument {
       at++;
     }
   } else if (hasPreambleCommand) {
-    // A preamble being written by an agent is not a body fragment.
     return {blocks: source.trim() ? [protectedBlock(0, source.length, 'Document setup')] : [], bodyFrom: source.length, bodyTo: source.length, complete: false};
   }
-  return {blocks: parseBody(source, bodyFrom, bodyTo), bodyFrom, bodyTo, complete};
+  const preamble = preambleOverride ?? (found ? parseExamPreamble(source) : undefined);
+  return {blocks: parseBody(source, bodyFrom, bodyTo, preamble), bodyFrom, bodyTo, complete};
 }
 
 /** Find explicit numbering settings outside comments, groups, math and protected environments. */

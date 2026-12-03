@@ -1,16 +1,25 @@
 # Đặc tả compiler runtime và phân phối Easy LaTeX
 
-- **Trạng thái:** Giai đoạn A đã triển khai và kiểm thử
-- **Phiên bản:** 0.2
-- **Ngày:** 2026-10-02
-- **Phạm vi:** Biên dịch LaTeX trong development và bản desktop phát hành
-- **Chưa thuộc phạm vi hiện tại:** Xây dựng bộ cài `.pkg`
+- **Trạng thái:** Đã chuyển sang TeX Live gọn cục bộ do ứng dụng tự quản lý (`LocalTeXLiveCompiler` + `TeXLiveManager`), đã gỡ `DockerLatexCompiler`
+- **Phiên bản:** 1.0
+- **Ngày:** 2026-12-03
+- **Phạm vi:** Biên dịch LaTeX trực tiếp trên máy người dùng (macOS, Windows, Linux) không cần Docker
 
 ## 1. Mục tiêu
 
-Easy LaTeX phải mang lại một hành vi duy nhất cho người dùng:
+Easy LaTeX mang lại trải nghiệm biên dịch đơn giản nhất cho người dùng:
 
 > Mở project, bấm Compile và nhận PDF.
+
+- Không yêu cầu Docker, MacTeX, MiKTeX hay cấu hình biến môi trường hệ thống.
+- Ứng dụng tự quản lý một bộ **TeX Live 2026 gọn, portable** bên trong thư mục dữ liệu của ứng dụng (`userData/texlive/2026`, dùng chung cho mọi project), hỗ trợ đầy đủ `pdfLaTeX`, `XeLaTeX`, `LuaLaTeX`, `BibTeX`, `Biber`, `latexmk` và `SyncTeX`.
+- Khi biên dịch gặp gói hoặc font còn thiếu, ứng dụng tự động tra cứu và tải từ **kho TeX Live đúng phiên bản 2026** (tự động chuyển sang `historic/systems/texlive/2026/tlnet-final` khi CTAN chuyển sang phiên bản mới hơn), lưu vào cây TeX Live dùng chung và tự biên dịch lại.
+- Khi mất mạng: tài liệu đã đủ gói tiếp tục biên dịch bình thường; nếu cần tải thêm gói mới, ứng dụng báo rõ cần kết nối mạng và **giữ nguyên bản PDF gần nhất**.
+- Bảo mật: luôn tắt shell escape (`-no-shell-escape`, `shell_escape=f`), giới hạn ghi output (`openout_any=p`), không chạy qua shell (`shell: false`), chỉ gọi binary bên trong cây TeX Live do ứng dụng quản lý.
+
+---
+
+*(Lịch sử thiết kế Docker giai đoạn trước được giữ lại bên dưới chỉ để tham khảo.)*
 
 Người dùng cuối không phải cài hoặc cấu hình Docker, TeX Live, `latexmk`, biến
 môi trường hay package LaTeX. Việc compiler sử dụng công nghệ gì là chi tiết

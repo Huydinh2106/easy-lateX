@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
+import type { ExamPreambleInfo } from '@easy-latex/latex';
 import { inlineSourceOffset, inlineTokenOffset, insertPlainText, renderInline, serializeInline } from './inlineDom';
 import type { TableCell, VisualTableLayout } from './tableLayout';
 
@@ -22,6 +23,8 @@ interface Props {
   source: string;
   sourceOffset: number;
   caption?: string | undefined;
+  mathMacros?: Readonly<Record<string, string>> | undefined;
+  preamble?: ExamPreambleInfo | undefined;
   readOnly: boolean;
   onEdit(cell: TableCell, replacement: string, row: number, discrete?: boolean): boolean;
   onSourcePosition(offset: number, activate: boolean): void;
@@ -33,13 +36,15 @@ interface CellProps {
   row: number;
   source: string;
   from: number;
+  mathMacros?: Readonly<Record<string, string>> | undefined;
+  preamble?: ExamPreambleInfo | undefined;
   readOnly: boolean;
   onEdit(next: string, discrete?: boolean): boolean;
   onSourcePosition: Props['onSourcePosition'];
   onSyncToPdf: Props['onSyncToPdf'];
 }
 
-function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition, onSyncToPdf}: CellProps) {
+function CellEditor({cell, row, source, from, mathMacros, preamble, readOnly, onEdit, onSourcePosition, onSyncToPdf}: CellProps) {
   const field = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const composingSource = useRef<string | null>(null);
@@ -51,9 +56,12 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     const keepTrailing = localInput.current === current && current.replace(/^[ \t]+|[ \t]+$/g, '') === source;
     if (current !== source && !keepTrailing) {
       localInput.current = null;
-      renderInline(field.current, source);
+      renderInline(field.current, source, {
+        ...(mathMacros ? {mathMacros} : {}),
+        ...(preamble ? {preamble} : {})
+      });
     }
-  }, [source]);
+  }, [source, mathMacros, preamble]);
 
   const commit = (discrete = false) => {
     const host = field.current;
@@ -62,7 +70,10 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     localInput.current = next;
     if (!onEdit(next, discrete)) {
       localInput.current = null;
-      renderInline(host, source);
+      renderInline(host, source, {
+        ...(mathMacros ? {mathMacros} : {}),
+        ...(preamble ? {preamble} : {})
+      });
     }
   };
   const positionAt = (host: HTMLElement, x: number, y: number, target?: EventTarget | null) => {
@@ -83,7 +94,12 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     onFocus={() => onSourcePosition(from, false)}
     onBlur={() => {
       localInput.current = null;
-      if (field.current && !composing.current && serializeInline(field.current) !== source) renderInline(field.current, source);
+      if (field.current && !composing.current && serializeInline(field.current) !== source) {
+        renderInline(field.current, source, {
+          ...(mathMacros ? {mathMacros} : {}),
+          ...(preamble ? {preamble} : {})
+        });
+      }
     }}
     onPointerDown={event => {
       if (event.button !== 0) return;
@@ -99,8 +115,12 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     onCompositionStart={() => {composing.current = true; composingSource.current = source;}}
     onCompositionEnd={() => {
       composing.current = false;
-      if (field.current && composingSource.current !== source) renderInline(field.current, source);
-      else commit();
+      if (field.current && composingSource.current !== source) {
+        renderInline(field.current, source, {
+          ...(mathMacros ? {mathMacros} : {}),
+          ...(preamble ? {preamble} : {})
+        });
+      } else commit();
       composingSource.current = null;
     }}
     onPaste={event => {
@@ -125,7 +145,7 @@ function CellEditor({cell, row, source, from, readOnly, onEdit, onSourcePosition
     }}/>;
 }
 
-export function VisualTable({model, source, sourceOffset, caption, readOnly, onEdit, onSourcePosition, onSyncToPdf}: Props) {
+export function VisualTable({model, source, sourceOffset, caption, mathMacros, preamble, readOnly, onEdit, onSourcePosition, onSyncToPdf}: Props) {
   return <div className={`visual-table-wrap${model.centered ? ' visual-table-centered' : ''}`}>
     <table className="visual-latex-table" aria-label={caption ?? 'LaTeX table'}>
       {caption && <caption style={{captionSide: model.captionAfter ? 'bottom' : 'top'}}>{caption}</caption>}
@@ -136,7 +156,7 @@ export function VisualTable({model, source, sourceOffset, caption, readOnly, onE
             const Cell = index < model.headerRows ? 'th' : 'td';
             return <Cell key={cell.column} colSpan={cell.span} scope={Cell === 'th' ? 'col' : undefined} style={{textAlign: cell.align}}
               data-line-before={cell.lineBefore || undefined} data-line-after={cell.lineAfter || undefined}>
-              <CellEditor cell={cell} row={index} source={source.slice(cell.from, cell.to)} from={sourceOffset + cell.from} readOnly={readOnly}
+              <CellEditor cell={cell} row={index} source={source.slice(cell.from, cell.to)} from={sourceOffset + cell.from} mathMacros={mathMacros} preamble={preamble} readOnly={readOnly}
                 onEdit={(replacement, discrete) => onEdit(cell, replacement, index, discrete)} onSourcePosition={onSourcePosition} onSyncToPdf={onSyncToPdf}/>
             </Cell>;
           })}

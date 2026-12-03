@@ -105,4 +105,38 @@ describe("FileManager", () => {
       await rm(source, { recursive: true, force: true });
     }
   });
+
+  it("reads supported project images as data URLs while blocking unsupported, protected, and escaped paths", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kL7sAAAAASUVORK5CYII=";
+    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>';
+    await mkdir(path.join(workspace, "figures"), { recursive: true });
+    await mkdir(path.join(workspace, ".easy-latex"), { recursive: true });
+    await writeFile(path.join(workspace, "figures", "biểu-đồ.PNG"), Buffer.from(pngBase64, "base64"));
+    await writeFile(path.join(workspace, "figures", "vector.svg"), svgText, "utf8");
+    await writeFile(path.join(workspace, "main.tex"), "\\documentclass{article}");
+    await writeFile(path.join(workspace, ".easy-latex", "hidden.png"), Buffer.from(pngBase64, "base64"));
+
+    const pngResult = await files.readImage("figures/biểu-đồ.PNG");
+    expect(pngResult.path).toBe("figures/biểu-đồ.PNG");
+    expect(pngResult.mimeType).toBe("image/png");
+    expect(pngResult.dataUrl).toBe(`data:image/png;base64,${pngBase64}`);
+    expect(pngResult.size).toBe(Buffer.from(pngBase64, "base64").byteLength);
+
+    const svgResult = await files.readImage("figures/vector.svg");
+    expect(svgResult.mimeType).toBe("image/svg+xml");
+    expect(svgResult.dataUrl).toBe(`data:image/svg+xml;base64,${Buffer.from(svgText, "utf8").toString("base64")}`);
+
+    await expect(files.readImage("main.tex")).rejects.toThrow(/previewed as an image/i);
+    await expect(files.readImage(".easy-latex/hidden.png")).rejects.toThrow(/internal files/i);
+    await expect(files.readImage("../outside.png")).rejects.toThrow(/escapes|relative/i);
+
+    const outside = await mkdtemp(path.join(os.tmpdir(), "easy-latex-img-out-"));
+    try {
+      await writeFile(path.join(outside, "leak.png"), Buffer.from(pngBase64, "base64"));
+      await symlink(path.join(outside, "leak.png"), path.join(workspace, "figures", "linked.png"));
+      await expect(files.readImage("figures/linked.png")).rejects.toThrow(/regular file/i);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
 });

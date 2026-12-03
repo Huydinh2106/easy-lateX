@@ -1,4 +1,4 @@
-import { Code2, FilePenLine, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { parseVisualDocument } from '@easy-latex/latex';
 import type { AiSelectionContext, Diagnostic } from '@easy-latex/shared-types';
@@ -18,6 +18,8 @@ interface Props {
   readOnly?: boolean;
   projectFiles?: readonly string[];
   onOpenProjectFile?(path: string): void | Promise<boolean>;
+  selectedCodePath?: string | undefined;
+  onVisualModeChange?(active: boolean): void;
   visualRoot?: string | undefined;
   visualSources?: ReadonlyMap<string, string> | undefined;
   visualLayoutLog?: string | undefined;
@@ -53,7 +55,11 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
   const code = useRef<LatexEditorHandle>(null);
   const visual = useRef<VisualEditorHandle>(null);
   const isTex = props.path.toLowerCase().endsWith('.tex');
+  const canShowVisual = isTex || Boolean(props.visualRoot && props.onOpenProjectFile);
   const visualActive = isTex && mode === 'visual';
+  const {onVisualModeChange} = props;
+  useEffect(() => {if (!isTex) setMode('code');}, [isTex]);
+  useEffect(() => {onVisualModeChange?.(visualActive);}, [onVisualModeChange, visualActive]);
   const projectDocument = useMemo(() => {
     if (!props.visualRoot || !props.visualSources) return null;
     return composeVisualProject(props.visualRoot, new Map(props.visualSources).set(props.path, props.value));
@@ -74,7 +80,9 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
   const visualValueRef = useRef(visualValue); visualValueRef.current = visualValue;
   const layoutSource = projection?.sources.get(props.visualRoot ?? '') ?? props.value;
   const preamble = useMemo(() => latexPreamble(layoutSource), [layoutSource]);
-  const imagePaths = JSON.stringify(props.projectFiles?.filter(visualImageMime) ?? []);
+  const imagePaths = JSON.stringify(props.projectFiles?.filter(file => Boolean(visualImageMime(file)) || /\.pdf$/i.test(file)) ?? []);
+  const visualSourcesRef = useRef(props.visualSources);
+  visualSourcesRef.current = props.visualSources;
   const mediaPreamble = useMemo(() => {
     const body = parseVisualDocument(layoutSource).bodyFrom;
     const boundary = '\\begin{document}';
@@ -84,7 +92,8 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
   }, [layoutSource]);
   const media = useMemo(() => props.visualMediaWorkspace && createVisualMedia(JSON.parse(imagePaths) as string[], {
     workspacePath: props.visualMediaWorkspace,
-    preamble: mediaPreamble
+    preamble: mediaPreamble,
+    readTexSource: target => visualSourcesRef.current?.get(target)
   }) || undefined, [imagePaths, mediaPreamble, props.visualMediaWorkspace]);
   const lastGeometry = useRef<{log: string; preamble: string} | null>(null);
   if (props.visualLayoutLog && lastGeometry.current?.log !== props.visualLayoutLog && /\\documentclass\b/.test(preamble)) {
@@ -196,8 +205,17 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
     if (visualActive) {
       const offset = visual.current?.visibleSelectionOffset() ?? visual.current?.visibleBlockOffset();
       const selection = offset === undefined || offset === null ? null : positionForOffset(offset);
-      void jumpToSource(selection ?? visualLocation.current ?? position, 'code');
-    } else {visualLocation.current = position; void jumpToSource(position, 'visual');}
+      const source = selection ?? visualLocation.current ?? position;
+      const path = props.selectedCodePath;
+      void jumpToSource(path && path !== source.path ? {path, line: 1, column: 1} : source, 'code');
+    } else {
+      const root = props.visualRoot;
+      const source = !projection && root && props.onOpenProjectFile && root !== props.path
+        ? {path: root, line: 1, column: 1}
+        : position;
+      visualLocation.current = source;
+      void jumpToSource(source, 'visual');
+    }
   };
 
   const recordVisualPosition = (offset: number, activate: boolean) => {
@@ -247,11 +265,11 @@ export const DocumentEditor = forwardRef<DocumentEditorHandle, Props>(function D
             <span>Sửa phần này với AI</span>
           </button>
         ) : null}
-        {isTex ? <button className="document-mode-switch" type="button" role="switch" aria-label="Visual mode" aria-checked={visualActive}
+        {canShowVisual ? <button className="document-mode-switch" type="button" role="switch" aria-label="Visual mode" aria-checked={visualActive}
           title={visualActive ? 'Switch to Code mode' : 'Switch to Visual mode'} onMouseDown={event => {if (visualActive) event.preventDefault();}} onClick={toggleMode}>
           <span className="document-mode-thumb" aria-hidden="true"/>
-          <span className="document-mode-label" aria-hidden="true"><Code2/><span>Code</span></span>
-          <span className="document-mode-label" aria-hidden="true"><FilePenLine/><span>Visual</span></span>
+          <span className="document-mode-label" aria-hidden="true">Code</span>
+          <span className="document-mode-label" aria-hidden="true">Visual</span>
         </button> : <span className="document-mode-caption">Plain text</span>}
       </div>
     </div>

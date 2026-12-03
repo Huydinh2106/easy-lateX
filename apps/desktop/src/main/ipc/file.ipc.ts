@@ -2,9 +2,15 @@ import { dialog, ipcMain, type BrowserWindow } from "electron";
 import { channels } from "./channels";
 import { assertString, assertTrustedSender, parseDroppedFileInput, parseMoveFileInput, parseWriteFileInput } from "./validation";
 import type { FileManager } from "../services/filesystem/FileManager";
-import type { WorkspaceManager } from "../services/workspace/WorkspaceManager";
+import type { ProjectService } from "../services/project/ProjectService";
+import type { FileWatcher } from "../services/watcher/FileWatcher";
 
-export function registerFileIpc(files: FileManager, workspace: WorkspaceManager, getWindow: () => BrowserWindow | null): void {
+export function registerFileIpc(
+  files: FileManager,
+  workspace: ProjectService,
+  getWindow: () => BrowserWindow | null,
+  watcher?: FileWatcher
+): void {
   ipcMain.handle(channels.fileList, async (event) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return files.list();
@@ -13,9 +19,16 @@ export function registerFileIpc(files: FileManager, workspace: WorkspaceManager,
     assertTrustedSender(event, getWindow()?.webContents ?? null);
     return files.read(assertString(value, "File path"));
   });
+  ipcMain.handle(channels.fileReadImage, async (event, value: unknown) => {
+    assertTrustedSender(event, getWindow()?.webContents ?? null);
+    return files.readImage(assertString(value, "Image path"));
+  });
   ipcMain.handle(channels.fileWrite, async (event, value: unknown) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
-    return files.write(parseWriteFileInput(value));
+    const input = parseWriteFileInput(value);
+    const result = await files.write(input);
+    watcher?.markEditorWrite(result.path);
+    return result;
   });
   ipcMain.handle(channels.fileCreate, async (event, value: unknown) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);

@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FileManager } from "../src/main/services/filesystem/FileManager";
-import { FileWatcher } from "../src/main/services/filesystem/FileWatcher";
+import { FileWatcher } from "../src/main/services/watcher/FileWatcher";
 import { SettingsManager } from "../src/main/services/settings/SettingsManager";
-import { WorkspaceManager } from "../src/main/services/workspace/WorkspaceManager";
+import { WorkspaceManager } from "../src/main/services/project/ProjectService";
 
 describe("WorkspaceManager file mutations", () => {
   let temporaryDirectory: string;

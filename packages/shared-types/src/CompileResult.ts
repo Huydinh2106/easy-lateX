@@ -8,6 +8,25 @@ export interface CompileOptions {
   rootDocument?: string;
 }
 
+export interface CompilerRuntimeStatus {
+  runtime: "managed-texlive";
+  installed: boolean;
+  offlineReady: boolean;
+  texLiveYear: string;
+  architecture: string;
+  installedPackageCount: number;
+  engines: {
+    pdflatex: boolean;
+    xelatex: boolean;
+    lualatex: boolean;
+    bibtex: boolean;
+    biber: boolean;
+    latexmk: boolean;
+    tlmgr: boolean;
+  };
+  repositoryUrl?: string;
+}
+
 export interface CompileResult {
   success: boolean;
   cancelled: boolean;
@@ -19,6 +38,9 @@ export interface CompileResult {
   engine: LatexEngine;
   rootDocument: string;
   log: string;
+  installedPackages?: string[];
+  offlineRequired?: boolean;
+  missingPackages?: string[];
 }
 
 export interface CachedCompileResult extends CompileResult {
@@ -30,5 +52,8 @@ export interface CachedCompileResult extends CompileResult {
 export interface CompileEvent {
   phase: CompilePhase;
   message: string;
+  detail?: string;
   elapsed?: number;
+  offlineRequired?: boolean;
+  missingPackages?: string[];
 }
