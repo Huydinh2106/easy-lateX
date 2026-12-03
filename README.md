@@ -3,8 +3,8 @@
 Easy LaTeX is a filesystem-first desktop editor for LaTeX projects. Electron
 provides the native shell, React renders the product UI, CodeMirror 6 edits
 source, PDF.js renders compile output, and the Electron main process owns all
-filesystem and process access. LaTeX compilation runs inside a locked-down
-Docker container; no TeX distribution is installed on the host.
+filesystem and process access. Easy LaTeX compiles locally with its own compact
+TeX Live 2026 runtime.
 
 Local projects do not require a web server, database, or cloud account. A normal
 local folder remains their source of truth. Cloud projects support sign-in with
@@ -17,22 +17,21 @@ edit leases; a private Supabase Storage bucket stores binary resources.
 
 - Node.js 22 or newer
 - npm 10 or newer
-- Docker Desktop with the Docker engine running
 
-Build the compiler image once after cloning:
+The first compile sets up TeX Live in the app's data directory. To prepare it
+from the terminal and check its status, run the following after `npm install`.
 
 ```bash
-npm run compiler:build
+npm run compiler:prepare
 npm run compiler:check
 ```
 
-The image is the complete TeX Live 2026 snapshot from 2026-09-15, pinned by its
-multi-architecture manifest digest. It includes `latexmk`, pdfLaTeX, XeLaTeX,
-LuaLaTeX, BibTeX, Biber, fonts, language support, and the full package set. No
-packages are installed per project, and the app never calls a host TeX
-executable.
+The runtime includes `latexmk`, pdfLaTeX, XeLaTeX, LuaLaTeX, BibTeX, Biber,
+and SyncTeX. Easy LaTeX downloads missing packages from the matching TeX Live
+release and shares them across projects. Projects with all required packages
+installed compile offline.
 
-Run the real compiler fixture matrix after building the image:
+Run the compiler fixture matrix when testing the managed runtime.
 
 ```bash
 npm run compiler:test
@@ -42,17 +41,15 @@ The matrix covers Vietnamese, all three engines, BibTeX, Biber, TikZ,
 `booktabs`, `hyperref`, `listings`, multi-file projects, diagnostics, and
 cancellation.
 
-Compile cleans cached auxiliary state and rebuilds on every click, including after a
-failed build or compiler image upgrade. Compile attempts to finish all passes
-despite errors. A newly generated PDF is shown with a `With errors` label when
-Problems reports errors. Preview snapshots keep the previous PDF available when
-a build produces no PDF or is cancelled.
+Compile attempts to finish all passes despite errors. A newly generated PDF is
+shown with a `With errors` label when Problems reports errors. Preview snapshots
+keep the previous PDF available when a build produces no PDF or is cancelled.
 
 ## Local projects and files
 
 `New project` creates a cloud project containing `main.tex` after email sign-in.
-Opening it creates a local working folder for editing and Docker compilation;
-saved source, resources and revision history remain in Supabase.
+Opening it creates a local working folder for editing and compilation.
+Saved source, resources and revision history remain in Supabase.
 `Open project` continues to open any existing local LaTeX folder.
 
 The project explorer can create files and folders or copy selected files and
@@ -127,42 +124,9 @@ backend is optional recovery work documented in [the legacy guide](docs/COLLABOR
 
 ## Architecture
 
-```text
-Renderer (React, CodeMirror, PDF.js)
-                 |
-                 | window.desktop
-                 v
-Preload (contextBridge, narrow typed API)
-                 |
-                 | validated IPC
-                 v
-Electron Main
-  +-- WorkspaceManager
-  +-- FileManager / FileWatcher
-  +-- CompileManager / DockerLatexCompiler
-  +-- SyncTeXManager
-  +-- AccountManager / CollaborationManager / ProjectEventStream
-  +-- GitManager (local project tools)
-  +-- SettingsManager
-                 |
-                 | authenticated HTTPS / SSE
-                 v
-Supabase Edge Function
-  +-- Supabase Auth (email/password or Google)
-  +-- PostgreSQL (projects, source, revisions, members, leases)
-  +-- Private Storage (binary resources)
-```
-
-The renderer has no Node.js integration. It cannot import `fs`, spawn a process,
-run Git, or send arbitrary IPC messages. Every path received by the main process
-is resolved and checked against the active workspace.
-
-The compiler container runs without network access or Linux capabilities. The
-project is mounted read-only, while only `.easy-latex/build` is writable. The
-container root filesystem is read-only and resource limits are applied. Shell
-escape is disabled. `/tmp` is non-executable; Biber receives a separate,
-ephemeral executable cache because its packaged Perl runtime must unpack before
-it starts.
+- [Desktop architecture](docs/architecture.md)
+- [AI agent integration](docs/ai-integration.md)
+- [Security and compiler safeguards](docs/security.md)
 
 ## Repository layout
 

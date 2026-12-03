@@ -2,8 +2,7 @@
 .env
 .env.*
 !.env.example
-.secrets/*
-!.secrets/.gitkeep
+/.secrets/
 
 node_modules/
 dist/

@@ -30,7 +30,7 @@ git --version
 docker info
 ```
 
-Cần Node >=22, npm >=10 cho môi trường phát triển và Docker đang hoạt động để compile. Dependency Dugite tải Git có kiểm tra checksum khi cài; bộ cài chép Git vào Resources và không phụ thuộc Git trên PATH. Không cần tự cấu hình Git identity, SSH hoặc token.
+Cần Node >=22 và npm >=10 cho môi trường phát triển. Docker phục vụ Supabase local. Easy LaTeX tự quản lý TeX Live để biên dịch. Dependency Dugite tải Git có kiểm tra checksum khi cài; bộ cài chép Git vào Resources và không phụ thuộc Git trên PATH. Không cần tự cấu hình Git identity, SSH hoặc token.
 
 Cài dependencies nếu chưa cài, rồi chuẩn bị database local:
 
@@ -50,7 +50,7 @@ Kiểm tra compiler:
 npm run compiler:check
 ```
 
-Nếu image chưa có, chạy `npm run compiler:build`, rồi kiểm tra lại. Không cần cài TeX trên macOS.
+Nếu chưa có TeX Live do ứng dụng quản lý, chạy `npm run compiler:prepare`, rồi kiểm tra lại.
 
 ## 3. Đăng ký GitHub App — chỉ người quản trị làm một lần
 
@@ -206,7 +206,7 @@ GITHUB_CALLBACK_URL=https://ten-cua-ban.ngrok.app/auth/github/callback
 - Trên máy B, chỉ đặt `EASY_LATEX_API_URL=https://ten-cua-ban.ngrok.app` trong cấu hình desktop; không chạy thêm API/Supabase.
 - Kiểm tra `/health` trả JSON từ cả hai máy. Nếu URL tunnel đổi, cập nhật cả callback, webhook và API URL trên các desktop.
 
-Có thể chạy dev trên hai máy hoặc dùng bản đóng gói đúng hệ điều hành/kiến trúc. Trong cửa sổ đăng nhập, mở **Connection settings**, lưu URL HTTPS dùng chung, rồi Continue with GitHub. Địa chỉ được giữ sau khi mở lại; cần đăng xuất trước khi đổi server. Khi build, `EASY_LATEX_RELEASE_API_URL=https://API npm run build` nhúng duy nhất URL public vào Resources. Không chép `.env.local` của backend sang desktop khác. Git đã được đóng gói; Docker/compiler image vẫn cần cho compile.
+Có thể chạy dev trên hai máy hoặc dùng bản đóng gói đúng hệ điều hành/kiến trúc. Trong cửa sổ đăng nhập, mở **Connection settings**, lưu URL HTTPS dùng chung, rồi Continue with GitHub. Địa chỉ được giữ sau khi mở lại; cần đăng xuất trước khi đổi server. Khi build, `EASY_LATEX_RELEASE_API_URL=https://API npm run build` nhúng duy nhất URL public vào Resources. Không chép `.env.local` của backend sang desktop khác. Git đi kèm ứng dụng. Easy LaTeX chuẩn bị TeX Live trên từng máy khi cần biên dịch.
 
 ### Checklist hai tài khoản
 
