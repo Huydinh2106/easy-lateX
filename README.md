@@ -4,7 +4,23 @@
 
 **Easy LaTeX is an AI-first desktop app for writing papers, reports, and problem sets.** Tell the agent what you want to write. It can draft the document, edit your project files, compile a PDF on your machine, and use compiler errors to revise its work. Refine the result in **Visual**, and open **Code** when you want precise control over the LaTeX source.
 
+Write with **Easy LaTeX Free** or connect models from **OpenAI (ChatGPT via Codex)**, **Anthropic (Claude)**, and **Google (Gemini via Antigravity)**. You can switch models from the chat panel while working on the same document.
+
 ![A draft request in the AI panel asks the agent to explain the cooling equation shown in the visual editor and compile the PDF](docs/images/ai-workspace.png)
+
+## Connect a model
+
+Open **AI settings** using the gear in the AI panel. If your provider shows **Install**, install its agent first, then choose **Sign in** or **API key**.
+
+| Models | Provider in Easy LaTeX | Connection options |
+| --- | --- | --- |
+| OpenAI models available through Codex | **Codex (OpenAI)** | Sign in with ChatGPT or enter an OpenAI API key. |
+| Claude | **Claude (Anthropic)** | Sign in with Claude or enter an Anthropic API key. |
+| Gemini | **Gemini (Antigravity)** | Sign in with Google through Antigravity or enter a Gemini API key. |
+
+![Easy LaTeX AI Settings showing Codex (OpenAI), Claude (Anthropic), and Gemini (Antigravity)](docs/images/ai-providers.png)
+
+Close settings and click the current model name below the message box. The **Model** menu lists the models available through your connected agents. **Manage agents** takes you back to connection settings.
 
 ## Try it on a one-page report
 
@@ -17,7 +33,7 @@ npm ci
 npm run dev
 ```
 
-On the **Projects** screen, choose **Open project** and open a copy of [the cooling-curve example](examples/cooling-curve). Select **AI** in the top bar. The built-in **Easy LaTeX Free** agent uses an online service. You can also configure an external agent in **AI settings**.
+On the **Projects** screen, choose **Open project** and open a copy of [the cooling-curve example](examples/cooling-curve). Select **AI** in the top bar and try the built-in online agent or a model you connected.
 
 1. **AI — give the agent a writing task.** In **Agent** mode, try the request below. After the edit, open **View diff** to review the changed lines. Use **Undo turn** if you want to try a different explanation.
 
