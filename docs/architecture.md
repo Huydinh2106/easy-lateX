@@ -1,6 +1,6 @@
 # Easy LaTeX Architecture
 
-Easy LaTeX is a local-first desktop LaTeX editor built with **Electron**, **React**, **TypeScript**, and **Node.js**. Its architecture follows six principles:
+Easy LaTeX is an AI-first desktop writing app built with **Electron**, **React**, **TypeScript**, and **Node.js**. Agents draft and revise files in a local LaTeX project. The visual editor refines the same document, and the source editor exposes its LaTeX when needed.
 
 - **Local-first**: All project files, SQLite metadata, OS Keychain credentials, LaTeX compilation, and AI agent subprocesses run locally on the user's machine.
 - **ACP-first & Native-ready**: The application communicates with AI coding agents through an internal **Unified Agent Interface** (`AgentProvider`) using the Adapter Pattern, with the **Agent Client Protocol (ACP)** as the primary provider and a clean seam for future Native Providers (such as a direct Codex App Server or vendor SDK adapter).

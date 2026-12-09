@@ -2,15 +2,13 @@
 
 [Tiếng Việt](README.vi.md) · [![CI](https://github.com/Huydinh2106/easy-lateX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huydinh2106/easy-lateX/actions/workflows/ci.yml?query=branch%3Amain)
 
-Easy LaTeX is a desktop editor for people writing papers, reports, and problem sets. Open a folder of `.tex` files, edit the source or work visually with equations and tables, then compile and inspect the PDF alongside your draft. Local projects work without an account.
+**Easy LaTeX is an AI-first desktop app for writing papers, reports, and problem sets.** Tell the agent what you want to write. It can draft the document, edit your project files, compile a PDF on your machine, and use compiler errors to revise its work. Refine the result in **Visual**, and open **Code** when you want precise control over the LaTeX source.
 
-![Easy LaTeX showing the source of a cooling-curve example beside its compiled PDF](docs/images/editor-and-pdf.png)
+![A draft request in the AI panel asks the agent to explain the cooling equation shown in the visual editor and compile the PDF](docs/images/ai-workspace.png)
 
-[Open the example source](examples/cooling-curve/main.tex) · [See the same document in Visual mode](docs/images/visual-editor.png)
+## Try it on a one-page report
 
-## Try the editor
-
-The example was tested with Node.js 22.18 and npm 10. Start the desktop app from a terminal.
+Start the desktop app from a terminal. The example was tested with Node.js 22.18 and npm 10.
 
 ```bash
 git clone https://github.com/Huydinh2106/easy-lateX.git
@@ -19,27 +17,30 @@ npm ci
 npm run dev
 ```
 
-1. On the **Projects** screen, choose **Open project** and select the `examples/cooling-curve` folder.
-2. Open `main.tex`, select **PDF** in the top bar, and click **Recompile**. The first build downloads the managed TeX Live runtime and needs an internet connection. Once the required packages are installed, the project compiles offline.
-3. In **Code** mode, double-click the line containing the cooling equation to find it in the PDF. Switch to **Visual**, edit the heading, then recompile to see the change.
+On the **Projects** screen, choose **Open project** and open a copy of [the cooling-curve example](examples/cooling-curve). Select **AI** in the top bar. The built-in **Easy LaTeX Free** agent uses an online service. You can also configure an external agent in **AI settings**.
 
-## Inside the editor
+1. **AI — give the agent a writing task.** In **Agent** mode, try the request below. After the edit, open **View diff** to review the changed lines. Use **Undo turn** if you want to try a different explanation.
 
-| Feature | How it works |
-| --- | --- |
-| Source and visual editing | CodeMirror 6 edits the source. The visual editor maps headings, equations, and tables back to the same `.tex` files. It follows included files to build a project outline. |
-| Local compilation | `latexmk` drives pdfLaTeX, XeLaTeX, or LuaLaTeX. PDF.js displays the result. Each preview keeps its own SyncTeX map, so a failed build can leave the previous PDF and its navigation intact. |
-| Formula recognition | Draw an equation or upload an image in **Visual → Formula**. A worker runs Pix2Text with ONNX Runtime on the device. Review the recognized LaTeX before inserting it. First use downloads a 118 MB model. |
-| AI-assisted revision | Agents can use editor selections and compiler diagnostics when revising a document. File checkpoints let you review the diff and undo an editing turn. External agents connect through the Agent Client Protocol (ACP). |
+   > Add a worked example showing why the coffee reaches 35 °C after 20 minutes. Keep the table and compile the PDF.
 
-The repository also contains a Supabase backend for accounts, per-file edit leases, and revision history. The desktop **Collaborate** button currently displays a “coming soon” notice.
+2. **Visual — refine the draft.** Read the new explanation alongside the equation. Rename a heading or edit the table directly. Choose **PDF → Recompile** to see your changes on the page. [Visual editor screenshot](docs/images/visual-editor.png)
+3. **Code — inspect the source when needed.** Open `main.tex` in **Code** and double-click the equation line to jump to its typeset position in the PDF. [Source and PDF side by side](docs/images/editor-and-pdf.png)
 
-## Explore the implementation
+The first compilation needs an internet connection to install TeX Live. Once the required packages are available, local editing and compilation work offline.
 
-- [Desktop architecture](docs/architecture.md) covers the Electron main process, typed preload bridge, and React renderer. [Boundary tests](apps/desktop/test/ArchitectureAndSecurity.spec.ts) enforce the separation.
-- [LaTeX package](packages/latex/src) contains the visual document parser, root detection, compiler log diagnostics, and SyncTeX parsing.
-- [Agent integration](docs/ai-integration.md) describes how providers use editor and compiler tools. The [checkpoint service](apps/desktop/src/main/services/checkpoint/CheckpointService.ts) handles edits and undo.
-- [Cloud setup in Vietnamese](docs/SUPABASE_CLOUD.vi.md) covers the optional API, PostgreSQL, and file storage.
+## How the agent works
+
+- **Context from the editor.** The agent can work with the selected passage, unsaved text, and diagnostics from the latest build. The built-in provider edits local project files. External agents connect through the Agent Client Protocol (ACP) and can use the editor's LaTeX-specific tools through the Model Context Protocol (MCP). [Agent integration](docs/ai-integration.md) · [Editor and compiler tools](apps/desktop/src/mcp/tools)
+- **Feedback from the compiler.** A writing task can include a build. The agent can locate a reported error, edit the source, and compile again. The repair-loop tests exercise that sequence. [Compile and repair tests](apps/desktop/test/CompileRepairLoop.spec.ts)
+- **Changes you can review.** Each editing turn has a checkpoint. Undo can preserve later edits when they touch different lines and reports a conflict when they overlap. [Checkpoint implementation](apps/desktop/src/main/services/checkpoint/CheckpointService.ts) · [Undo tests](apps/desktop/test/WorkspaceSyncAndCheckpoints.spec.ts)
+
+## Visual editing, source, and PDF
+
+Visual mode maps headings, equations, and tables back to the same `.tex` files the agent edits. Under **Formula**, draw an equation or upload an image, then review the recognized LaTeX before inserting it. Recognition runs on the device with Pix2Text and ONNX Runtime after a one-time 118 MB model download.
+
+Code mode uses CodeMirror 6. A managed TeX Live installation runs pdfLaTeX, XeLaTeX, or LuaLaTeX through `latexmk`. PDF.js renders the result, and each preview keeps its own SyncTeX map for navigation between the source and the PDF. [Desktop architecture](docs/architecture.md) · [LaTeX parsing](packages/latex/src)
+
+The optional Supabase backend handles accounts, per-file edit leases, and revision history. The desktop **Collaborate** button currently displays a “coming soon” notice. [Cloud setup in Vietnamese](docs/SUPABASE_CLOUD.vi.md)
 
 ## Development checks
 
@@ -49,4 +50,4 @@ npm run lint
 npm test
 ```
 
-GitHub Actions also builds and tests the standalone API against PostgreSQL. Run `npm run compiler:test` to exercise real TeX engines locally. The [compiler fixtures](apps/desktop/test/fixtures/compiler) cover Vietnamese text, bibliographies, multi-file projects, and errors. Use `npm run package` to build the desktop app for your machine.
+GitHub Actions also builds and tests the standalone API against PostgreSQL. Run `npm run compiler:test` to exercise real TeX engines locally, or `npm run package` to build the desktop app for your machine. [Compiler fixtures](apps/desktop/test/fixtures/compiler)

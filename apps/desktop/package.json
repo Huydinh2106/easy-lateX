@@ -2,7 +2,7 @@
   "name": "@easy-latex/desktop",
   "version": "0.1.0",
   "private": true,
-  "description": "A filesystem-first desktop editor for LaTeX projects",
+  "description": "An AI-first LaTeX writing app with agent drafting, visual editing, and optional source editing",
   "main": ".vite/build/main.js",
   "scripts": {
     "dev": "electron-forge start",

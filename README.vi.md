@@ -2,15 +2,13 @@
 
 [English](README.md) · [![CI](https://github.com/Huydinh2106/easy-lateX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Huydinh2106/easy-lateX/actions/workflows/ci.yml?query=branch%3Amain)
 
-Easy LaTeX là ứng dụng desktop để viết báo cáo, bài nghiên cứu và đề bài bằng LaTeX. Bạn có thể mở thư mục `.tex` có sẵn, sửa mã nguồn hoặc chỉnh công thức và bảng bằng giao diện trực quan, rồi biên dịch để xem PDF ngay bên cạnh. Bạn có thể làm việc với dự án trên máy mà không cần tài khoản.
+**Easy LaTeX là ứng dụng desktop AI-first để viết báo cáo, bài nghiên cứu và đề bài bằng LaTeX.** Bạn bắt đầu bằng cách mô tả tài liệu muốn viết. Agent có thể soạn bản nháp, sửa trực tiếp các tệp trong dự án, biên dịch PDF trên máy và đọc lỗi để sửa lại. Sau đó, bạn đọc và chỉnh bản thảo trong **Visual**. Khi cần can thiệp vào cú pháp LaTeX, bạn có thể mở **Code**.
 
-![Mã LaTeX của ví dụ về nhiệt độ cà phê bên cạnh bản PDF vừa biên dịch trong Easy LaTeX](docs/images/editor-and-pdf.png)
+![Khung AI cạnh bản thảo trong Visual, với yêu cầu mẫu giải thích phương trình và biên dịch PDF](docs/images/ai-workspace.png)
 
-[Mở mã nguồn của ví dụ](examples/cooling-curve/main.tex) · [Xem cùng tài liệu trong chế độ Visual](docs/images/visual-editor.png)
+## Thử với một báo cáo ngắn
 
-## Chạy thử
-
-Ví dụ đã được kiểm tra với Node.js 22.18 và npm 10. Chạy các lệnh sau trong terminal để mở ứng dụng.
+Chạy các lệnh sau trong terminal để mở ứng dụng. Ví dụ đã được kiểm tra với Node.js 22.18 và npm 10.
 
 ```bash
 git clone https://github.com/Huydinh2106/easy-lateX.git
@@ -19,27 +17,30 @@ npm ci
 npm run dev
 ```
 
-1. Tại màn hình **Projects**, chọn **Open project** và mở thư mục `examples/cooling-curve`.
-2. Mở `main.tex`, chọn **PDF** ở thanh trên cùng rồi bấm **Recompile**. Lần đầu cần kết nối mạng để tải bộ biên dịch TeX Live. Khi đã có đủ gói cho tài liệu, bạn có thể biên dịch ngoại tuyến.
-3. Trong chế độ **Code**, nhấp đúp vào dòng chứa phương trình để tìm vị trí tương ứng trên PDF. Chuyển sang **Visual**, sửa tiêu đề rồi biên dịch lại để xem thay đổi.
+Tại màn hình **Projects**, chọn **Open project** và mở một bản sao của [thư mục ví dụ về nhiệt độ cà phê](examples/cooling-curve). Chọn **AI** trên thanh công cụ. Agent tích hợp **Easy LaTeX Free** dùng dịch vụ trực tuyến. Bạn cũng có thể cấu hình agent khác trong **AI settings**.
 
-## Các tính năng chính
+1. **AI — giao việc bằng lời.** Chọn chế độ **Agent** và thử gửi yêu cầu bên dưới. Sau khi agent sửa xong, chọn **View diff** để xem từng dòng thay đổi. Dùng **Undo turn** nếu bạn muốn thử một cách giải thích khác.
 
-| Tính năng | Cách hoạt động |
-| --- | --- |
-| Soạn mã và chỉnh trực quan | CodeMirror 6 dùng để sửa mã nguồn. Chế độ Visual ghi thay đổi từ tiêu đề, công thức và bảng về cùng tệp `.tex`, đồng thời lập dàn ý theo thứ tự các tệp được chèn vào tài liệu. |
-| Biên dịch trên máy | `latexmk` điều phối pdfLaTeX, XeLaTeX hoặc LuaLaTeX. PDF.js hiển thị kết quả. Mỗi bản PDF đi kèm dữ liệu SyncTeX riêng, nên khi lần biên dịch mới thất bại, bạn vẫn có thể tra ngược về mã nguồn từ bản xem trước đó. |
-| Nhận dạng công thức | Vào **Visual → Formula** để vẽ công thức hoặc tải ảnh. Mô hình Pix2Text chạy bằng ONNX Runtime ngay trên máy. Bạn có thể kiểm tra mã LaTeX trước khi chèn. Lần đầu cần tải mô hình 118 MB. |
-| Chỉnh sửa với AI | Agent có thể dùng đoạn văn bản đang chọn và thông báo lỗi từ trình biên dịch để sửa tài liệu. Bạn có thể xem các dòng đã thay đổi và hoàn tác từng lượt sửa. Ứng dụng kết nối với agent bên ngoài qua Agent Client Protocol (ACP). |
+   > Thêm một ví dụ tính từng bước để giải thích vì sao sau 20 phút cà phê còn 35 °C. Giữ nguyên bảng và biên dịch lại PDF.
 
-Repo cũng có backend Supabase để quản lý tài khoản, quyền chỉnh sửa theo từng tệp và lịch sử phiên bản. Nút **Collaborate** trong ứng dụng hiện hiển thị thông báo “coming soon”.
+2. **Visual — đọc và chỉnh bản thảo.** Đọc lời giải ngay cạnh phương trình, đổi tên đề mục hoặc sửa bảng trực tiếp. Chọn **PDF → Recompile** để xem bản đã dàn trang. [Ảnh chế độ Visual](docs/images/visual-editor.png)
+3. **Code — xem mã nguồn khi cần.** Mở `main.tex` trong **Code** rồi nhấp đúp vào dòng chứa phương trình để tìm vị trí tương ứng trên PDF. [Ảnh mã nguồn và PDF](docs/images/editor-and-pdf.png)
 
-## Tìm hiểu mã nguồn
+Lần biên dịch đầu tiên cần mạng để tải TeX Live. Khi đã có đủ gói cho tài liệu, bạn có thể soạn và biên dịch trên máy ngay cả khi ngoại tuyến.
 
-- [Kiến trúc desktop](docs/architecture.md) mô tả cách React giao tiếp với tiến trình chính của Electron qua lớp preload có kiểu dữ liệu. [Bộ kiểm thử kiến trúc](apps/desktop/test/ArchitectureAndSecurity.spec.ts) kiểm tra ranh giới giữa các lớp này.
-- [Gói xử lý LaTeX](packages/latex/src) chứa phần phân tích tài liệu, tìm tệp gốc, đọc lỗi biên dịch và xử lý dữ liệu SyncTeX.
-- [Tích hợp AI](docs/ai-integration.md) giải thích cách agent dùng công cụ của editor và trình biên dịch. [Dịch vụ checkpoint](apps/desktop/src/main/services/checkpoint/CheckpointService.ts) quản lý thay đổi và hoàn tác.
-- [Hướng dẫn Supabase](docs/SUPABASE_CLOUD.vi.md) mô tả cách cấu hình API, PostgreSQL và kho lưu trữ tệp cho backend tùy chọn.
+## Agent làm việc với tài liệu như thế nào?
+
+- **Đọc ngữ cảnh từ trình soạn thảo.** Agent có thể dùng đoạn văn đang chọn, nội dung chưa lưu và thông báo lỗi từ lần biên dịch gần nhất. Agent tích hợp sửa các tệp dự án trên máy. Agent bên ngoài kết nối qua Agent Client Protocol (ACP) và dùng các công cụ chuyên cho LaTeX qua Model Context Protocol (MCP). [Tích hợp agent](docs/ai-integration.md) · [Công cụ soạn thảo và biên dịch](apps/desktop/src/mcp/tools)
+- **Dùng kết quả biên dịch để sửa bài.** Bạn có thể yêu cầu biên dịch ngay trong cùng lượt viết. Nếu gặp lỗi, agent có thể tìm dòng được báo, sửa mã và chạy lại. [Kiểm thử vòng lặp biên dịch và sửa lỗi](apps/desktop/test/CompileRepairLoop.spec.ts)
+- **Xem lại và hoàn tác từng lượt.** Mỗi lượt chỉnh sửa có một checkpoint. Khi hoàn tác, ứng dụng có thể giữ những dòng bạn tự sửa sau đó và báo xung đột nếu hai thay đổi chồng lên nhau. [Mã xử lý checkpoint](apps/desktop/src/main/services/checkpoint/CheckpointService.ts) · [Kiểm thử hoàn tác](apps/desktop/test/WorkspaceSyncAndCheckpoints.spec.ts)
+
+## Chỉnh trực quan, mã nguồn và PDF
+
+Visual ghi thay đổi từ tiêu đề, công thức và bảng về cùng các tệp `.tex` mà agent đang sửa. Trong mục **Formula**, bạn có thể vẽ công thức hoặc tải ảnh, kiểm tra kết quả nhận dạng rồi chèn vào bài. Pix2Text chạy trên máy bằng ONNX Runtime sau lần đầu tải mô hình 118 MB.
+
+Code dùng CodeMirror 6. Ứng dụng quản lý bộ TeX Live trên máy và gọi pdfLaTeX, XeLaTeX hoặc LuaLaTeX qua `latexmk`. PDF.js hiển thị kết quả. Mỗi bản PDF có dữ liệu SyncTeX riêng để tra cứu hai chiều giữa mã nguồn và trang đã dàn. [Kiến trúc desktop](docs/architecture.md) · [Gói xử lý LaTeX](packages/latex/src)
+
+Backend Supabase tùy chọn quản lý tài khoản, quyền sửa theo từng tệp và lịch sử phiên bản. Nút **Collaborate** trong ứng dụng hiện hiển thị thông báo “coming soon”. [Hướng dẫn cấu hình Supabase](docs/SUPABASE_CLOUD.vi.md)
 
 ## Kiểm tra dự án
 
@@ -49,4 +50,4 @@ npm run lint
 npm test
 ```
 
-GitHub Actions còn build và kiểm thử API độc lập với PostgreSQL. Chạy `npm run compiler:test` để kiểm tra các bộ biên dịch TeX trên máy. [Các tài liệu kiểm thử](apps/desktop/test/fixtures/compiler) có ví dụ về tiếng Việt, danh mục tài liệu tham khảo, dự án nhiều tệp và lỗi biên dịch. Dùng `npm run package` để đóng gói ứng dụng cho máy của bạn.
+GitHub Actions còn build và kiểm thử API độc lập với PostgreSQL. Chạy `npm run compiler:test` để kiểm tra bằng bộ biên dịch TeX thật trên máy, hoặc `npm run package` để đóng gói ứng dụng. [Các tài liệu kiểm thử](apps/desktop/test/fixtures/compiler)

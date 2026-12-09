@@ -21,9 +21,9 @@ Easy LaTeX giúp sinh viên, nhà nghiên cứu và bất kỳ ai cần tạo b�
 3. Agent tạo hoặc chỉnh sửa dự án, chạy biên dịch và hiển thị PDF. Khi nội dung Agent tạo gặp lỗi LaTeX, Agent dùng thông tin từ trình biên dịch để sửa và thử lại.
 4. Người dùng chỉnh chi tiết trong Visual hoặc yêu cầu Agent sửa một phần. Sau khi biên dịch lại, họ kiểm tra và lưu bản PDF hoàn chỉnh để nộp hoặc chia sẻ.
 
-## Khoảng trống hiện tại
+## Luồng hiện có trong ứng dụng
 
-App đã có trình soạn Code, Visual và luồng biên dịch, xem PDF. Khung AI chat hiện hiển thị trạng thái chưa kết nối và nút gửi đang tắt. Phần cần xây dựng là AI Agent có thể thực hiện các thao tác trên dự án, đọc kết quả biên dịch và đưa người dùng từ yêu cầu ban đầu đến bản báo cáo có thể chỉnh sửa. [Khung AI chat](../apps/desktop/src/renderer/features/ai/AiChatPanel.tsx) · [Thiết kế Visual](design/DESIGN.md#visual-mode).
+Trong một dự án đang mở, người dùng có thể giao việc cho Easy LaTeX AI hoặc một agent đã cấu hình. Agent có thể sửa tệp, biên dịch, đọc lỗi và thử lại. Người dùng xem các dòng đã đổi, hoàn tác một lượt sửa hoặc tiếp tục chỉnh bản thảo trong Visual. Code cho phép kiểm tra mã LaTeX khi cần. [Chạy thử với một báo cáo mẫu](../README.vi.md) · [Tích hợp agent](ai-integration.md).
 
 ## Bản dùng thử đầu tiên
 
