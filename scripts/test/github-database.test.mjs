@@ -20,9 +20,13 @@ async function database(run) {
     pool = new Pool({ connectionString: url.href });
     await run(pool);
   } finally {
-    await pool?.end();
-    await admin.query(`drop database if exists "${name}" with (force)`);
-    await admin.end();
+    try {
+      await pool?.end();
+      // Let PostgreSQL finish closing pooled connections before dropping the test database.
+      await admin.query(`drop database if exists "${name}"`);
+    } finally {
+      await admin.end();
+    }
   }
 }
 
