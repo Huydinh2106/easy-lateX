@@ -1,0 +1,27 @@
+\documentclass[12pt]{article}
+\usepackage[a5paper,margin=1.4cm]{geometry}
+\pagestyle{empty}
+\begin{document}
+
+\section*{Cooling a cup of coffee}
+How long does a hot drink take to cool? Suppose the room stays at
+$20^\circ$C and the coffee starts at $80^\circ$C. In this example,
+the difference between the two temperatures halves every 10 minutes.
+
+\subsection*{A simple model}
+With time $t$ in minutes, the temperature in degrees Celsius is
+\[
+  T(t) = 20 + 60 \cdot 2^{-t/10}.
+\]
+The coffee reaches $35^\circ$C after two half-lives.
+
+\subsection*{Predicted temperatures}
+\begin{center}
+\begin{tabular}{r|rrrr}
+  Time (min) & 0 & 10 & 20 & 30 \\
+  \hline
+  Temperature ($^\circ$C) & 80 & 50 & 35 & 27.5
+\end{tabular}
+\end{center}
+
+\end{document}
