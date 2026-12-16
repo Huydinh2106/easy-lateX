@@ -1,0 +1,73 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=23mm]{geometry}
+\usepackage{xcolor,booktabs}
+\definecolor{pine}{HTML}{10554B}
+\definecolor{mist}{HTML}{E0F3EC}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{7pt}
+\renewcommand{\arraystretch}{1.7}
+\pagestyle{empty}
+
+% Giá tính theo nghìn đồng. Dùng số nguyên cho số lượng và đơn giá.
+\newcounter{tong}
+\newcommand{\hangmuc}[3]{%
+  \addtocounter{tong}{\numexpr#2*#3\relax}%
+  #1 & #2 & #3 & \the\numexpr#2*#3\relax \\}
+
+\begin{document}
+{\bfseries\color{pine} STUDIO LÁ \hfill BG-026}\par
+{\color{pine}\rule{\linewidth}{2pt}}\par
+\bigskip
+{\Huge\bfseries Báo giá thiết kế\par}
+{\Large Ấn phẩm ngày hội đọc sách\par}
+\bigskip
+\begin{minipage}[t]{.52\linewidth}
+\textbf{\color{pine} KHÁCH HÀNG}\par
+Câu lạc bộ Trang Mới\par
+Người liên hệ Lê Hồng An
+\end{minipage}\hfill
+\begin{minipage}[t]{.4\linewidth}
+\textbf{\color{pine} THỜI GIAN}\par
+Ngày lập 05/09/2026\par
+Hiệu lực đến 20/09/2026
+\end{minipage}
+
+\bigskip
+\begin{flushright}
+\small Đơn vị tính là nghìn đồng
+\end{flushright}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+\textbf{Hạng mục} & \textbf{Số lượng} & \textbf{Đơn giá} & \textbf{Thành tiền} \\
+\midrule
+\hangmuc{Áp phích khổ A3}{1}{850}
+\hangmuc{Ảnh bài đăng}{4}{180}
+\hangmuc{Thẻ tình nguyện viên}{2}{120}
+\hangmuc{Bản đồ khu vực}{1}{650}
+\bottomrule
+\end{tabular*}\par
+\setlength{\fboxsep}{5mm}
+\colorbox{mist}{\makebox[\dimexpr\linewidth-2\fboxsep]{%
+  \large\bfseries\color{pine} Tổng cộng \hfill \arabic{tong} nghìn đồng}}
+
+\section*{Phạm vi bàn giao}
+Mỗi ấn phẩm gồm tệp chỉnh sửa và bản xuất để in hoặc đăng trực tuyến.
+Báo giá bao gồm hai vòng chỉnh sửa và chưa bao gồm chi phí in.
+
+\section*{Lịch thực hiện}
+Gửi bản nháp sau ba ngày làm việc kể từ khi nhận đủ nội dung.
+Bàn giao tệp hoàn chỉnh trong hai ngày sau khi duyệt thiết kế.
+
+\vfill
+\textbf{Nguyễn Diệp Anh}\hfill studio@example.org
+\end{document}

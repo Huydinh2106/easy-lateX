@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import path from "node:path";
 import { dialog, type BrowserWindow } from "electron";
 import { findRootCandidates } from "@easy-latex/latex";
+import { templateFiles } from "../../../templates/sources";
 import type { CachedPdfCoverSource, FileMutationResult, OpenProjectResult, Project, RecentProject, SaveProjectCoverInput } from "@easy-latex/shared-types";
 import type { ArtifactRegistry } from "../compiler/ArtifactRegistry";
 import type { PreviewCacheManager } from "../compiler/PreviewCacheManager";
@@ -86,8 +87,11 @@ export class ProjectService {
     return this.openPath(selected);
   }
 
-  async create(name: string): Promise<OpenProjectResult> {
+  async create(name: string, templateId?: string): Promise<OpenProjectResult> {
     const projectName = validateProjectName(name);
+    const files: [string, string][] = templateId === undefined
+      ? [["main.tex", INITIAL_DOCUMENT]]
+      : templateFiles(templateId);
     const configuredDirectory = await this.settings.get("projectsDirectory");
     await mkdir(configuredDirectory, { recursive: true });
     const projectsDirectory = await realpath(configuredDirectory);
@@ -103,8 +107,10 @@ export class ProjectService {
     }
 
     try {
-      await writeFile(path.join(workspacePath, "main.tex"), INITIAL_DOCUMENT, { encoding: "utf8", flag: "wx", mode: 0o644 });
-      await writeFile(path.join(workspacePath, ".gitignore"), INITIAL_GITIGNORE, { encoding: "utf8", flag: "wx", mode: 0o644 });
+      files.push([".gitignore", INITIAL_GITIGNORE]);
+      for (const [filename, content] of files) {
+        await writeFile(path.join(workspacePath, filename), content, { encoding: "utf8", flag: "wx", mode: 0o644 });
+      }
     } catch (error) {
       await rm(workspacePath, { recursive: true, force: true }).catch(() => undefined);
       throw error;

@@ -8,6 +8,12 @@ Ngoài trợ lý tích hợp **Easy LaTeX Free**, bạn có thể thêm các mô
 
 ![Bản thảo về nhiệt độ cà phê trong Visual. Bên cạnh là khung AI với yêu cầu giải thích phép tính và biên dịch PDF.](docs/images/ai-workspace.png)
 
+## Tạo dự án từ mẫu
+
+Mở **Templates** ở thanh bên để xem 36 mẫu, gồm 18 mẫu tiếng Việt và 18 mẫu tiếng Anh. Lọc theo nhóm hoặc ngôn ngữ, hoặc gõ từ khóa không dấu như `khoa luan` hay `de thi`. Chọn một mẫu để xem từng trang, đặt tên rồi bấm **Create project**. Bạn cũng có thể chọn mẫu trong **New project** hoặc giữ **Blank document** để bắt đầu với trang trắng.
+
+Mỗi dự án có thư mục riêng. Ví dụ, mẫu khóa luận tách các chương thành tệp `.tex`, còn mẫu **Research paper** có sẵn `references.bib`. [Xem thư viện mẫu](docs/images/templates.png)
+
 ## Kết nối và chọn mô hình AI
 
 Mở khung **AI**, rồi bấm biểu tượng bánh răng để vào **AI Settings**. Nếu thấy nút **Install** bên cạnh dịch vụ muốn dùng, hãy bấm để cài công cụ kết nối. Sau đó, chọn **Sign in** để đăng nhập hoặc **API key** để nhập khóa API.

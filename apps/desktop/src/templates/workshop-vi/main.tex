@@ -1,0 +1,88 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[aspectratio=43,11pt]{beamer}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage{tikz}
+\definecolor{ink}{HTML}{512718}
+\definecolor{orange}{HTML}{C0401C}
+\definecolor{peach}{HTML}{FFE6CE}
+\definecolor{gold}{HTML}{F89A43}
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=orange}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\title{Kể chuyện bằng dữ liệu}
+\author{Lê Hải Yến}
+
+\begin{document}
+{
+\setbeamercolor{background canvas}{bg=peach}
+\begin{frame}[plain]
+\noindent{\bfseries\color{orange} LỚP THỰC HÀNH \hfill 30 PHÚT}\par
+\vspace{8mm}
+{\huge\bfseries\inserttitle\par}
+\medskip
+\insertauthor\quad / \quad Nhóm Thiết kế thông tin\par
+\vspace{9mm}
+\begin{tikzpicture}[x=.98cm,y=.65cm]
+  \foreach \x/\h/\shade in {0/1/gold,1.8/2.6/gold,3.6/2/gold,5.4/4.4/orange,7.2/3/gold,9/3.6/gold}
+    \fill[\shade,rounded corners=2pt] (\x,0) rectangle ++(1.4,\h);
+  \draw[ink,thick] (-.2,0)--(10.6,0);
+\end{tikzpicture}
+\end{frame}
+}
+
+\begin{frame}{01 \quad Chọn câu hỏi \hfill 5 phút}
+\large
+Thư viện cần bố trí thêm một người trực. Bạn sẽ chọn khung giờ nào?
+\bigskip
+\begin{center}
+\begin{tabular}{lrrr}
+\hline
+Khung giờ & 8--10 & 10--12 & 14--16 \\
+\hline
+Lượt đến & 18 & 32 & 24 \\
+\hline
+\end{tabular}
+\end{center}
+\bigskip
+Trao đổi theo cặp và viết một câu nêu lý do.
+\end{frame}
+
+\begin{frame}{02 \quad Vẽ biểu đồ \hfill 15 phút}
+\centering
+\begin{tikzpicture}[x=.19cm,y=1cm]
+  \foreach \y/\slot/\visits/\barcolor in {2/8--10/18/gold,1/10--12/32/orange,0/14--16/24/gold}{
+    \node[left] at (0,\y+.3) {\slot};
+    \fill[\barcolor] (0,\y) rectangle (\visits,\y+.6);
+    \node[right] at (\visits,\y+.3) {\visits};
+  }
+\end{tikzpicture}\par
+\medskip
+Lượt đến thư viện theo khung giờ\par
+\bigskip
+\raggedright
+Dùng chung một gốc cho ba thanh. Tô đậm khung giờ bạn muốn nhấn mạnh.
+\end{frame}
+
+\begin{frame}{03 \quad Thử đặt tiêu đề \hfill 10 phút}
+\large
+\textbf{Mỗi nhóm có một phút để trình bày.}
+\begin{enumerate}
+  \item Đặt tiêu đề nêu rõ khung giờ đông nhất.
+  \item Dẫn một con số để giải thích lựa chọn.
+  \item Nêu thêm một dữ kiện cần thu thập.
+\end{enumerate}
+\bigskip
+\textcolor{orange}{\textbf{Câu hỏi cuối buổi}}\par
+Nếu có thêm số liệu của ngày cuối tuần, nhóm sẽ kiểm tra điều gì?
+\end{frame}
+\end{document}

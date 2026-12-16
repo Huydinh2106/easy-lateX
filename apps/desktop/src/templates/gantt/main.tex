@@ -1,0 +1,64 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=21mm]{geometry}
+\usepackage{lmodern,tikz,booktabs,tabularx}
+\definecolor{navy}{HTML}{203754}
+\definecolor{marine}{HTML}{1265A3}
+\definecolor{lagoon}{HTML}{078578}
+\definecolor{sun}{HTML}{EC9444}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\renewcommand{\arraystretch}{1.4}
+\pagestyle{empty}
+% Label, row, first week, last week, color. Week numbers are inclusive.
+\newcommand{\taskbar}[5]{
+  \node[left] at (0,-#2) {#1};
+  \fill[#5,rounded corners=3pt] (#3-1+.06,-#2-.23) rectangle (#4-.06,-#2+.23);
+}
+
+\begin{document}
+\color{navy}
+{\bfseries PROJECT ROADMAP \hfill RELEASE 01}\par
+{\color{marine}\rule{\linewidth}{2pt}}\par
+\bigskip
+{\Huge\bfseries The neighborhood atlas\par}
+{\Large An eight-week publishing schedule\par}
+\bigskip
+The editorial team will collect walking routes, check each map on
+foot and deliver a pocket guide for the community open day.
+
+\section*{Production timeline}
+\begin{center}
+\begin{tikzpicture}[x=1.38cm,y=1cm,font=\small]
+  \foreach \i in {0,...,8} \draw[navy!15] (\i,-.45)--(\i,-6.5);
+  \foreach \i in {1,...,8} \node[font=\bfseries\small] at (\i-.5,0) {W\i};
+  \taskbar{Interviews}{1}{1}{2}{marine}
+  \taskbar{Route sketches}{2}{2}{4}{marine}
+  \taskbar{Field checks}{3}{4}{5}{lagoon}
+  \taskbar{Page design}{4}{4}{6}{lagoon}
+  \taskbar{Proofreading}{5}{6}{7}{sun}
+  \taskbar{Print run}{6}{8}{8}{sun}
+\end{tikzpicture}\par
+\smallskip
+\textcolor{marine}{\rule{3mm}{3mm}} Research \qquad
+\textcolor{lagoon}{\rule{3mm}{3mm}} Production \qquad
+\textcolor{sun}{\rule{3mm}{3mm}} Delivery
+\end{center}
+
+\section*{Milestones}
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+\textbf{Due} & \textbf{Decision} & \textbf{Owner} \\
+\midrule
+Week 2 & Confirm the six routes to include. & Editor \\
+Week 5 & Approve directions after the test walks. & Map lead \\
+Week 7 & Sign off on the final print proof. & Designer \\
+Week 8 & Deliver 200 copies to the venue. & Producer \\
+\bottomrule
+\end{tabularx}
+
+\section*{Dependency to watch}
+Page design can start with draft maps. The printer needs the approved
+directions and a signed proof before the final run.
+\end{document}

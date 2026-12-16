@@ -1,0 +1,91 @@
+\documentclass[10pt,a4paper,twocolumn]{article}
+\usepackage[margin=22mm,columnsep=7mm]{geometry}
+\usepackage{lmodern,amsmath,booktabs}
+\usepackage[hidelinks]{hyperref}
+\title{\textbf{When a Single Delay Changes the Mean}\\
+  \large A small experiment with bus arrival times}
+\author{Mira Chen \and Alex Park}
+\date{Urban Data Lab}
+
+% Replace the illustrative data and its BibTeX entry together.
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+A passenger waiting for a bus has two questions. How long is a
+typical wait, and how much time should they set aside on a bad day?
+Using two constructed samples of five arrivals, we compare the mean
+and median when one bus is delayed. Publishing both statistics
+makes the effect of that delay visible.
+\end{abstract}
+\bigskip
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}
+A timetable gives a planned interval. A rider arriving just after
+a departure instead experiences the entire gap to the next bus.
+We examine this gap in a deliberately small sample in which we
+can change one observation at a time.
+
+\section{Methods}
+The baseline record contains five consecutive intervals in
+minutes~\cite{intervals}. In the second record we replace the
+longest interval, 12 minutes, with 32 minutes. We leave the other
+four values unchanged.
+
+For ordered intervals $x_1,\ldots,x_5$, the summaries are
+\begin{equation}
+  \bar{x} = \frac{1}{5}\sum_{i=1}^{5} x_i,
+  \qquad \tilde{x} = x_3.
+\end{equation}
+The replacement adds 20 minutes to the sum. We therefore expect
+a four-minute change in the mean and no change in the median.
+
+\begin{table}[ht]
+\centering
+\caption{Departure gaps in minutes.}\label{tab:gaps}
+\begin{tabular}{lrr}
+\toprule
+Observation & Baseline & Delayed \\
+\midrule
+1 & 8 & 8 \\
+2 & 9 & 9 \\
+3 & 10 & 10 \\
+4 & 11 & 11 \\
+5 & 12 & 32 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Results}
+Table~\ref{tab:gaps} gives totals of 50 and 70 minutes.
+The mean rises from 10 to 14 minutes, a relative increase of
+$40\%$. The third observation remains at 10 minutes.
+A rider who encounters the last interval experiences a gap
+more than three times the median.
+
+\section{Discussion}
+The median describes the middle of this sample well. Reporting it
+alone would hide the disruption entirely. The mean captures the
+extra time, but a 14-minute interval never actually occurred.
+
+A route planner could display the median next to the longest
+observed gap, together with the number of trips in the sample.
+This would let a rider compare a routine connection with a
+missed departure.
+
+\subsection{Limitations}
+These are constructed intervals. They do not capture how riders
+choose when to arrive, and a sample of five cannot establish a
+reliable estimate of rare delays.
+
+\section{Conclusion}
+Two summaries answer different scheduling questions. Future work
+will repeat the comparison by time of day, using arrival records
+collected over several weeks.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

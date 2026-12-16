@@ -1,0 +1,97 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage{booktabs,tikz}
+\definecolor{ocean}{HTML}{073E46}
+\definecolor{lime}{HTML}{CBEE94}
+\setbeamercolor{frametitle}{fg=ocean}
+\setbeamercolor{structure}{fg=ocean}
+\setbeamerfont{frametitle}{size=\Large,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\title{Tìm kiếm tài liệu tiếng Việt~không~dấu}
+\author{Nguyễn Minh An}
+\institute{Khoa Công nghệ thông tin}
+
+\begin{document}
+{
+\setbeamercolor{background canvas}{bg=ocean}
+\setbeamercolor{normal text}{fg=white}
+\begin{frame}[plain]
+\begin{tikzpicture}[remember picture,overlay]
+  \foreach \r in {1,1.22,...,5} {
+    \draw[lime!50!ocean] ([xshift=8mm,yshift=8mm]current page.south east) circle (\r cm);
+  }
+\end{tikzpicture}
+\color{white}
+{\small\bfseries\color{lime} BẢO VỆ KHÓA LUẬN TỐT NGHIỆP}\par
+\vspace{8mm}
+\begin{minipage}{.71\linewidth}
+\raggedright\huge\bfseries\inserttitle
+\end{minipage}\par
+\vspace{12mm}
+\textbf{\insertauthor}\par
+\small\insertinstitute\quad / \quad Tháng 6 năm 2026
+\end{frame}
+}
+
+\begin{frame}{01 \quad Câu hỏi nghiên cứu}
+\Large
+Khi bạn đọc gõ \textbf{ban do}, thư viện nên trả về những tiêu đề nào?
+\bigskip
+\begin{itemize}
+  \item Bản đồ giao thông
+  \item Bàn đỏ trong phòng đọc
+  \item Bản đồ địa hình
+\end{itemize}
+\end{frame}
+
+\begin{frame}{02 \quad Phương pháp}
+\begin{columns}[T,onlytextwidth]
+\column{.46\textwidth}
+\textbf{Tìm ứng viên}\par\medskip
+Chuyển chữ hoa thành chữ thường, bỏ dấu rồi so khớp phần đầu tiêu đề.
+\column{.46\textwidth}
+\textbf{Xếp hạng}\par\medskip
+Cộng hai điểm nếu tiêu đề khớp cả dấu với truy vấn ban đầu.
+\end{columns}
+\bigskip
+\begin{block}{Quy tắc}
+Nếu điểm bằng nhau, giữ nguyên thứ tự trong danh mục.
+\end{block}
+\end{frame}
+
+\begin{frame}{03 \quad Kết quả trên ba tiêu đề mẫu}
+\centering
+\begin{tabular}{lcc}
+\toprule
+Tiêu đề & \emph{ban do} & \emph{bản đồ} \\
+\midrule
+Bản đồ giao thông & 1 & 3 \\
+Bàn đỏ trong phòng đọc & 1 & 1 \\
+Bản đồ địa hình & 1 & 3 \\
+\bottomrule
+\end{tabular}\par
+\bigskip
+Hai bản đồ lên đầu danh sách khi bạn đọc nhập đúng dấu.
+\end{frame}
+
+\begin{frame}{04 \quad Kết luận và thảo luận}
+\large
+Truy vấn không dấu tìm được nhiều tiêu đề hơn nhưng vẫn có thể lẫn nghĩa.
+\bigskip
+
+\textbf{Bước tiếp theo}\par
+Đo thứ hạng của tài liệu được chọn với các truy vấn dài hơn.
+\vfill
+\textcolor{ocean}{\textbf{Xin cảm ơn hội đồng!}}
+\end{frame}
+\end{document}

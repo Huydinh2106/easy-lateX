@@ -1,0 +1,55 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage{lmodern,amsmath,amsthm,amssymb,tikz}
+\definecolor{indigo}{HTML}{49438D}
+\newtheorem{theorem}{Theorem}[section]
+\theoremstyle{definition}
+\newtheorem{example}[theorem]{Example}
+\begin{document}
+\noindent{\sffamily\bfseries\color{indigo} LINEAR ALGEBRA \hfill LECTURE 06}
+\begin{center}
+{\huge\bfseries Orthogonal projection\par}
+\medskip
+\emph{Which point on a line is closest to a given vector?}
+\end{center}
+
+\section{Resolving a vector}
+Let $u$ be a unit vector in $\mathbb{R}^2$. We can split any vector
+$v$ into one component parallel to $u$ and one perpendicular to it.
+
+\begin{center}
+\begin{tikzpicture}[scale=1.05,thick]
+  \draw[->,gray] (-.5,0) -- (6,0) node[right] {$u$};
+  \draw[->,indigo,very thick] (0,0) -- (4,2.4) node[above] {$v$};
+  \draw[->,teal,very thick] (0,0) -- (4,0) node[below] {$p$};
+  \draw[dashed] (4,0) -- (4,2.4) node[midway,right] {$v-p$};
+  \draw (3.75,0) -- (3.75,.25) -- (4,.25);
+  \node[below] at (0,0) {$0$};
+\end{tikzpicture}
+\end{center}
+
+\begin{theorem}
+The closest point to $v$ on the line spanned by $u$ is
+$p=(v\cdot u)u$.
+\end{theorem}
+\begin{proof}
+The residual satisfies $(v-p)\cdot u=0$. For every real number $t$,
+the Pythagorean theorem gives
+\begin{align*}
+  \|v-tu\|^2 &= \|(v-p)+(p-tu)\|^2\\
+             &= \|v-p\|^2+(v\cdot u-t)^2.
+\end{align*}
+The last term vanishes exactly when $t=v\cdot u$.
+\end{proof}
+
+\begin{example}
+For $v=(4,3)$ and $u=(1,0)$, the projection is $(4,0)$.
+The distance from $v$ to the horizontal axis is $3$.
+\end{example}
+
+\section{Try it}
+\begin{enumerate}
+  \item Project $(2,4)$ onto the line $y=x$. Start by finding a unit vector.
+  \item Verify that the residual is perpendicular to the line.
+\end{enumerate}
+\end{document}

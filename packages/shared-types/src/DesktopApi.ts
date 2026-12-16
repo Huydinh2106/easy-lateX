@@ -83,7 +83,7 @@ export interface DesktopApi {
   };
   project: {
     open(): Promise<OpenProjectResult | null>;
-    create(name: string): Promise<OpenProjectResult>;
+    create(name: string, templateId?: string): Promise<OpenProjectResult>;
     chooseProjectsDirectory(): Promise<string | null>;
     openRecent(workspacePath: string): Promise<OpenProjectResult>;
     recent(): Promise<RecentProject[]>;

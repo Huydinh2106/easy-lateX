@@ -1,0 +1,65 @@
+\documentclass[12pt]{article}
+\usepackage[a3paper,landscape,margin=19mm]{geometry}
+\usepackage{lmodern,tikz}
+\definecolor{forest}{HTML}{10473A}
+\definecolor{mint}{HTML}{D9F2D0}
+\definecolor{sun}{HTML}{F8CB6E}
+\renewcommand{\familydefault}{\sfdefault}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\newcommand{\heading}[1]{\par\bigskip{\LARGE\bfseries\color{forest}#1\par}\medskip}
+
+\begin{document}
+\color{forest}
+\Large
+\textbf{CAMPUS FIELD LAB}\hfill DESIGN RESEARCH \quad / \quad 06\par
+\bigskip
+\setlength{\fboxsep}{12mm}
+\colorbox{forest}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep}
+\color{white}
+{\fontsize{42}{50}\selectfont\bfseries Where does the shade fall?\par}
+\medskip
+{\LARGE Mapping afternoon seating in the campus courtyard\par}
+\bigskip
+\textcolor{mint}{Sofia Park \quad / \quad Department of Landscape Design}
+\end{minipage}}\par
+\bigskip
+
+\begin{minipage}[t]{.28\linewidth}
+\heading{01 \quad Question}
+How many of the courtyard's twenty seats stay in shade during the afternoon?
+
+\heading{02 \quad Method}
+On one clear day, we counted seats in full shade at three fixed times.
+A seat counted only when its entire surface was shaded.
+
+\bigskip
+We used the same twenty seats at every visit.
+\end{minipage}\hfill
+\begin{minipage}[t]{.37\linewidth}
+\heading{03 \quad Shaded seats}
+\begin{tikzpicture}[x=.48cm,y=1cm]
+\foreach \hour/\height/\count in {13/6/6,15/3.5/11,17/1/16}{
+  \node[left] at (0,\height+.5) {\hour:00};
+  \fill[mint] (0,\height) rectangle (20,\height+1);
+  \fill[forest] (0,\height) rectangle (\count,\height+1);
+  \node[right] at (\count,\height+.5) {\textbf{\count}};
+}
+\end{tikzpicture}\par
+{\large Illustrative counts out of 20 seats at each visit.}
+\end{minipage}\hfill
+\begin{minipage}[t]{.28\linewidth}
+\heading{04 \quad Finding}
+{\fontsize{48}{55}\selectfont\bfseries 30\%}\par
+of seats were in shade at 13:00. By 17:00, this rose to 80\%.
+
+\heading{05 \quad Next step}
+Repeat the count in another season before moving benches.
+Compare the results with the number of occupied seats.
+\end{minipage}
+
+\vfill
+{\color{sun}\rule{\linewidth}{4pt}}\par
+\medskip
+\textbf{Contact}\quad sofia@example.org \hfill Summer research exhibition
+\end{document}

@@ -1,0 +1,78 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[aspectratio=169]{beamer}
+\usepackage{lmodern,tikz}
+\definecolor{ink}{HTML}{272052}
+\definecolor{iris}{HTML}{6354CF}
+\definecolor{peach}{HTML}{FFBA90}
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{structure}{fg=iris}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\title{The last mile home}
+\subtitle{Mapping the walk from station to doorstep}
+\author{Alex Morgan}
+
+\begin{document}
+{
+\setbeamercolor{background canvas}{bg=iris!7}
+\begin{frame}[plain]
+\begin{tikzpicture}[remember picture,overlay]
+  \coordinate (corner) at (current page.north east);
+  \fill[iris] (corner) circle (5.3cm);
+  \fill[peach] ([shift={(-2.8,-4.6)}]corner) circle (2cm);
+  \fill[ink] ([shift={(0,-7.5)}]corner) circle (2.7cm);
+\end{tikzpicture}
+{\color{iris}\bfseries FIELD NOTES \quad / \quad 01}\par
+\vspace{10mm}
+{\huge\bfseries \inserttitle\par}
+\medskip
+\insertsubtitle\par
+\vspace{14mm}
+\small\insertauthor\quad / \quad Urban Design Studio
+\end{frame}
+}
+
+\begin{frame}{Which route feels shorter?}
+\begin{columns}[onlytextwidth,T]
+\column{.45\textwidth}
+{\Huge\bfseries 800 m}\par\medskip
+\textbf{Market Street}\par
+Four crossings and a narrow sidewalk.
+\column{.45\textwidth}
+{\Huge\bfseries 950 m}\par\medskip
+\textbf{Riverside path}\par
+One crossing and a continuous walking path.
+\end{columns}
+\bigskip
+\begin{block}{Our question}
+Can the longer route take less time on foot?
+\end{block}
+\end{frame}
+
+\begin{frame}{Time spent walking and waiting}
+\centering
+\begin{tikzpicture}[x=.62cm,y=1cm]
+\foreach \name/\y/\walk/\wait in {Market/1.4/10/4,Riverside/0/12/1}{
+  \node[left] at (0,\y+.35) {\name};
+  \fill[iris] (0,\y) rectangle (\walk,\y+.7);
+  \fill[peach] (\walk,\y) rectangle (\walk+\wait,\y+.7);
+  \node[right] at (\walk+\wait,\y+.35) {\the\numexpr\walk+\wait\relax\,min};
+}
+\end{tikzpicture}\par
+\bigskip
+\textcolor{iris}{\rule{3mm}{3mm}} Walking \qquad
+\textcolor{peach}{\rule{3mm}{3mm}} Waiting at crossings
+\end{frame}
+
+\begin{frame}{What should we measure next?}
+\Large
+The riverside walk took one minute less in our example.
+\bigskip
+\begin{enumerate}
+  \item Repeat both walks at rush hour.
+  \item Record the wait at each crossing.
+  \item Compare the range of travel times.
+\end{enumerate}
+\end{frame}
+\end{document}

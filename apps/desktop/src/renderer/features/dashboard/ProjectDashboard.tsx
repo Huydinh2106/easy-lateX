@@ -23,6 +23,9 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Account, RecentProject } from "@easy-latex/shared-types";
 
+import type { ProjectTemplate } from "../../../templates/catalog";
+import { CreateProjectDialog, type ProjectCreationProps } from "./CreateProjectDialog";
+import { TemplateGallery } from "./TemplateGallery";
 import logoUrl from "../../assets/easy-latex-icon.svg";
 import { renderPdfCover } from "../pdf/renderPdfCover";
 
@@ -41,7 +44,7 @@ function readInitialView(): ProjectView {
   return "grid";
 }
 
-interface ProjectDashboardProps {
+interface ProjectDashboardProps extends ProjectCreationProps {
   account: Account | null;
   sessionPersistence?: "secure" | "memory" | undefined;
   busy: boolean;
@@ -50,15 +53,10 @@ interface ProjectDashboardProps {
   onSignIn(): void;
   onSignOut(): void;
   recentProjects: RecentProject[];
-  projectsDirectory: string;
-  error: string | null;
-  onCreateProject(name: string): Promise<boolean>;
-  onChooseProjectsDirectory(): Promise<string | null>;
   onOpenProject(): Promise<void>;
   onOpenRecent(workspacePath: string): Promise<boolean>;
   onForgetRecent(workspacePath: string): Promise<void>;
   onProjectCoverSaved(workspacePath: string, coverUrl: string): void;
-  onDismissError(): void;
 }
 
 function compactPath(workspacePath: string): string {
@@ -72,9 +70,8 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
   const [filter, setFilter] = useState<ProjectFilter>("all");
   const [view, setView] = useState<ProjectView>(readInitialView);
   const [lastAttempt, setLastAttempt] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [projectName, setProjectName] = useState("");
-  const [creating, setCreating] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [draft, setDraft] = useState<ProjectTemplate | "blank" | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [brokenCovers, setBrokenCovers] = useState<Record<string, boolean>>({});
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -165,14 +162,13 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
     };
   }, [accountMenuOpen]);
 
-  const newProject = useCallback(() => {
+  const newProject = useCallback((template: ProjectTemplate | "blank" = "blank") => {
     setLastAttempt(null);
     onDismissError();
-    setProjectName("");
-    setCreateOpen(true);
+    setDraft(template);
   }, [onDismissError]);
 
-  const canOpenProjects = !busy && !createOpen;
+  const canOpenProjects = !busy && !draft;
   useEffect(() => {
     if (!macMenu) return;
     void macMenu.update({ screen: "projects", canOpenProjects })
@@ -186,7 +182,7 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
       if (command === "openProject") void onOpenProject();
     });
     const handleShortcut = (event: KeyboardEvent): void => {
-      if (busy) return;
+      if (!canOpenProjects) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLocaleLowerCase() === "n") {
         event.preventDefault();
         newProject();
@@ -194,25 +190,16 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
     };
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [macMenu, busy, canOpenProjects, newProject, onOpenProject]);
+  }, [macMenu, canOpenProjects, newProject, onOpenProject]);
 
   const openRecent = async (workspacePath: string): Promise<void> => {
     setLastAttempt(workspacePath);
     await props.onOpenRecent(workspacePath);
   };
 
-  const createProject = async (event: React.FormEvent): Promise<void> => {
-    event.preventDefault();
-    if (!projectName.trim() || creating) return;
-    setCreating(true);
-    const created = await props.onCreateProject(projectName);
-    setCreating(false);
-    if (created) setCreateOpen(false);
-  };
-
   return (
     <div className={sidebarCollapsed ? "dashboard-shell dashboard-sidebar-collapsed" : "dashboard-shell"}>
-      <aside id="dashboard-sidebar" className="dashboard-sidebar">
+      <aside id="dashboard-sidebar" className="dashboard-sidebar" inert={Boolean(draft)}>
         <div className="dashboard-brand">
           <img className="dashboard-brand-mark" src={logoUrl} alt="" />
           <strong>Easy LaTeX</strong>
@@ -236,7 +223,8 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
 
         <nav className="dashboard-nav" aria-label="Workspace">
           <span className="dashboard-nav-label">Workspace</span>
-          <button className="dashboard-nav-item" type="button" aria-current="page" title={sidebarCollapsed ? "Projects" : undefined}>
+          <button className="dashboard-nav-item" type="button" aria-current={templatesOpen ? undefined : "page"}
+            title={sidebarCollapsed ? "Projects" : undefined} onClick={() => setTemplatesOpen(false)}>
             <FileText aria-hidden="true" />
             <span className={sidebarLabelClass}>Projects</span>
           </button>
@@ -244,7 +232,8 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
             <Star aria-hidden="true" />
             <span className={sidebarLabelClass}>Starred</span>
           </button>
-          <button className="dashboard-nav-item" type="button" disabled title="Project templates are not enabled yet">
+          <button className="dashboard-nav-item" type="button" aria-current={templatesOpen ? "page" : undefined}
+            title={sidebarCollapsed ? "Templates" : undefined} onClick={() => setTemplatesOpen(true)}>
             <GraduationCap aria-hidden="true" />
             <span className={sidebarLabelClass}>Templates</span>
           </button>
@@ -323,16 +312,16 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
         </div>
       </aside>
 
-      <section className="dashboard-stage">
-        <main className="dashboard-main">
+      <section className="dashboard-stage" inert={Boolean(draft)}>
+        <main className="dashboard-main" key={templatesOpen ? "templates" : "projects"}>
           <header className="dashboard-page-heading">
-            <h1>Projects</h1>
+            <h1>{templatesOpen ? "Templates" : "Projects"}</h1>
             <div className="dashboard-heading-actions">
               <button className="button button-secondary dashboard-new-project" type="button" disabled={props.busy} onClick={() => void props.onOpenProject()}>
                 <FolderOpen aria-hidden="true" />
                 <span>Open project</span>
               </button>
-              <button className="button button-primary dashboard-new-project" type="button" disabled={props.busy} onClick={newProject}>
+              <button className="button button-primary dashboard-new-project" type="button" disabled={props.busy} onClick={() => newProject()}>
                 <Plus aria-hidden="true" />
                 <span>New project</span>
                 <kbd className="dashboard-btn-kbd" aria-hidden="true">{shortcutLabel}</kbd>
@@ -340,7 +329,7 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
             </div>
           </header>
 
-          {props.error ? (
+          {props.error && !draft ? (
             <div className="dashboard-error" role="alert">
               <AlertCircle aria-hidden="true" />
               <span><strong>Project action failed.</strong><small>{props.error}</small></span>
@@ -352,7 +341,8 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
             </div>
           ) : null}
 
-          <section className="dashboard-projects" aria-label="Recent projects">
+          {templatesOpen ? <TemplateGallery busy={busy} onChoose={newProject} /> : null}
+          <section className="dashboard-projects" aria-label="Recent projects" hidden={templatesOpen}>
             <div className="dashboard-projects-toolbar">
               <div className="dashboard-section-title"><strong>Continue writing</strong><span>{projects.length} of {total} projects</span></div>
               <label className="dashboard-search">
@@ -453,7 +443,7 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
                   <p>{query || filter !== "all" ? "Try a different search or availability filter." : "Create a new LaTeX project, or open an existing folder on this device."}</p>
                   {!query && filter === "all" ? (
                     <div className="dashboard-empty-actions">
-                      <button className="button button-primary button-large" type="button" onClick={newProject}><Plus aria-hidden="true" /> New project</button>
+                      <button className="button button-primary button-large" type="button" onClick={() => newProject()}><Plus aria-hidden="true" /> New project</button>
                       <button className="button button-secondary button-large" type="button" onClick={() => void props.onOpenProject()}><FolderOpen aria-hidden="true" /> Open existing</button>
                     </div>
                   ) : null}
@@ -464,39 +454,17 @@ export function ProjectDashboard(props: ProjectDashboardProps) {
         </main>
       </section>
 
-      {createOpen ? (
-        <div className="dashboard-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !creating) setCreateOpen(false); }}>
-          <form className="dashboard-dialog" role="dialog" aria-modal="true" aria-labelledby="create-project-title" onSubmit={(event) => void createProject(event)}>
-            <header className="dashboard-dialog-header">
-              <div>
-                <h2 id="create-project-title">Create a LaTeX project</h2>
-                <p>A new folder with main.tex will be created on this device.</p>
-              </div>
-              <button type="button" onClick={() => setCreateOpen(false)} disabled={creating} aria-label="Close"><X aria-hidden="true" /></button>
-            </header>
-            <label className="dashboard-dialog-field">
-              <span>Project name</span>
-              <input autoFocus value={projectName} onChange={(event) => { setProjectName(event.target.value); if (props.error) props.onDismissError(); }} placeholder="My research paper" maxLength={80} />
-            </label>
-            {props.projectsDirectory ? (
-              <div className="dashboard-location-field">
-                <span>Save new projects to</span>
-                <div>
-                  <code title={props.projectsDirectory}>{props.projectsDirectory}</code>
-                  <button className="button button-secondary" type="button" disabled={creating} onClick={() => void props.onChooseProjectsDirectory()}>
-                    Change folder
-                  </button>
-                </div>
-              </div>
-            ) : null}
-            {props.error ? <p className="dashboard-dialog-error" role="alert"><AlertCircle aria-hidden="true" /> {props.error}</p> : null}
-            <footer className="dashboard-dialog-actions">
-              <button className="button button-secondary" type="button" onClick={() => setCreateOpen(false)} disabled={creating}>Cancel</button>
-              <button className="button button-primary" type="submit" disabled={creating || !projectName.trim()}>{creating ? "Creating…" : "Create project"}</button>
-            </footer>
-          </form>
-        </div>
-      ) : null}
+      {draft && (
+        <CreateProjectDialog
+          initialTemplate={draft}
+          projectsDirectory={props.projectsDirectory}
+          error={props.error}
+          onCreateProject={props.onCreateProject}
+          onChooseProjectsDirectory={props.onChooseProjectsDirectory}
+          onDismissError={onDismissError}
+          onClose={() => setDraft(null)}
+        />
+      )}
     </div>
   );
 }

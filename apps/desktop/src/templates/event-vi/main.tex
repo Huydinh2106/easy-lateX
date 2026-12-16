@@ -1,0 +1,51 @@
+\documentclass[12pt]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[a4paper,landscape,margin=17mm]{geometry}
+\usepackage{tikz}
+\definecolor{night}{HTML}{202050}
+\definecolor{coral}{HTML}{FF7863}
+\definecolor{melon}{HTML}{FFE9B2}
+\definecolor{berry}{HTML}{9F8BFA}
+\renewcommand{\familydefault}{\sfdefault}
+\pagecolor{night}
+\color{white}
+\setlength{\parindent}{0pt}
+\pagestyle{empty}
+
+\begin{document}
+% Hình trang trí nằm ở nửa phải của áp phích.
+\begin{tikzpicture}[remember picture,overlay]
+  \coordinate (star) at ([xshift=-66mm,yshift=7mm]current page.east);
+  \foreach \a in {0,15,...,165}
+    \fill[coral,rotate around={\a:(star)}] (star) ellipse [x radius=46mm,y radius=6mm];
+  \fill[night] (star) circle (27mm);
+  \draw[melon,thick] (star) circle (22mm);
+  \fill[melon] (star) circle (15mm);
+  \fill[night] ([shift={(5mm,4mm)}]star) circle (13mm);
+  \fill[berry] ([shift={(18mm,12.7mm)}]star) circle (3mm);
+\end{tikzpicture}
+{\large\bfseries\color{melon} CÂU LẠC BỘ THIÊN VĂN \hfill ĐÊM QUAN SÁT 04}\par
+\vfill
+{\fontsize{48}{54}\selectfont\bfseries Dưới bầu trời\\[4pt]tháng Tám\par}
+\vspace{9mm}
+{\LARGE\color{melon} 19 giờ \quad / \quad 15.08.2026\par}
+\bigskip
+{\Large Sân thượng nhà A, Cơ sở Đông\par}
+\vspace{8mm}
+\begin{minipage}{.55\linewidth}
+\large Tập đọc bản đồ sao, tìm các chòm sao mùa hè\\
+và vẽ lại bầu trời bằng phấn màu.
+\end{minipage}
+\vfill
+{\color{berry}\rule{\linewidth}{1pt}}\par
+\bigskip
+\textbf{Vào cửa tự do} \hfill Đăng ký trước ngày 12/08 tại sao@example.org
+\end{document}

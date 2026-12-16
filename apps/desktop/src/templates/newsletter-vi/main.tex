@@ -1,0 +1,70 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=20mm]{geometry}
+\usepackage{xcolor,multicol}
+\definecolor{brick}{HTML}{983C25}
+\definecolor{sand}{HTML}{FAE8D6}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\setlength{\columnsep}{9mm}
+\pagestyle{empty}
+\begin{document}
+{\sffamily\bfseries SỐ 08 \hfill THÁNG 10 NĂM 2026}\par
+{\color{brick}\rule{\linewidth}{2pt}}\par
+{\fontsize{45}{50}\selectfont\bfseries\color{brick} Góc đọc\par}
+{\large\itshape Bản tin của những người yêu sách và thành phố\par}
+\bigskip
+
+\setlength{\fboxsep}{7mm}
+\colorbox{sand}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep}
+{\sffamily\bfseries\color{brick} CHUYỆN TRONG THÁNG\par}
+\medskip
+{\LARGE\bfseries Một tủ sách dưới tán bàng\par}
+\medskip
+Sáng thứ Bảy, khi các hàng quán còn đang kê bàn, chiếc tủ xanh
+ở đầu ngõ đã mở cửa. Trên ngăn giữa là một cuốn sổ nhỏ để người
+đọc nhắn lại cho người tiếp theo.
+\end{minipage}}\par
+\medskip
+
+\begin{multicols}{2}
+\raggedright
+\section*{Những lời nhắn}
+Trang đầu của cuốn sổ chỉ có ba chữ \emph{Đọc chậm thôi.} Đến cuối
+tuần, một bạn nhỏ đã vẽ thêm chiếc ghế cạnh gốc cây.
+
+Người trông tủ quyết định đặt ở đó một chiếc ghế thật. Buổi chiều,
+hai ông cháu ngồi cạnh nhau, mỗi người một cuốn, thỉnh thoảng
+đổi sách để chỉ cho nhau một bức tranh.
+
+\section*{Gửi bài}
+Bạn có một góc đọc yêu thích? Hãy kể về nơi đó trong 250 chữ và
+gửi về \texttt{gocdoc@example.org} trước ngày 24 tháng 10.
+
+\columnbreak
+\section*{Lịch hẹn}
+\textbf{\textcolor{brick}{03/10} \quad Đổi sách cũ}\par
+Mang theo một cuốn bạn đã đọc và viết một lời giới thiệu ngắn cho
+người nhận.
+
+\textbf{\textcolor{brick}{17/10} \quad Đi bộ đọc phố}\par
+Gặp nhau lúc 8 giờ tại sân thư viện. Mỗi nhóm sẽ vẽ một bản đồ
+những nơi có thể dừng lại đọc sách.
+
+\textbf{\textcolor{brick}{31/10} \quad Xưởng đóng sổ}\par
+Mang giấy thừa và bìa cứng. Nhóm chuẩn bị chỉ màu và hướng dẫn
+cách đóng một cuốn sổ tay.
+\end{multicols}
+
+\vfill
+{\color{brick}\rule{\linewidth}{.6pt}}\par
+{\sffamily Ban biên tập Góc đọc \hfill Hẹn gặp bạn tháng sau!}
+\end{document}

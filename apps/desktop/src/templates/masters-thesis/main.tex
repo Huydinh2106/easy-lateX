@@ -1,0 +1,59 @@
+\documentclass[12pt,a4paper,oneside,openany]{book}
+\usepackage[inner=32mm,outer=25mm,top=25mm,bottom=28mm]{geometry}
+\usepackage{lmodern,booktabs,amsmath,xcolor}
+\usepackage[hidelinks]{hyperref}
+\definecolor{pine}{HTML}{1D5144}
+
+\begin{document}
+\frontmatter
+\begin{titlepage}
+\centering
+{\large\scshape North Valley University\par}
+School of Information Studies\par
+\vspace{38mm}
+{\color{pine}\rule{14mm}{2pt}}\par
+\bigskip
+{\Huge\bfseries\color{pine} Quiet Hours in a\\[6pt] Shared Workspace\par}
+\bigskip
+{\Large\itshape A study of interruptions and focus\par}
+\vspace{18mm}
+{\Large Sam Rivera\par}
+\vfill
+A thesis submitted for the degree of\\[4pt]
+\textbf{Master of Science in Information Studies}\par
+\bigskip
+Supervisor \quad Dr.\ Rae Chen\par
+\vfill
+May 2026
+\end{titlepage}
+
+\chapter{Abstract}
+A quiet hour reserves part of a workday for uninterrupted tasks.
+This thesis develops a method for comparing work sessions of different
+lengths. An illustrative pair of sessions shows how a raw count can
+obscure the rate of interruptions per hour.
+
+\tableofcontents
+\mainmatter
+\input{method}
+\input{results}
+\appendix
+\chapter{Recording sheet}
+Record the session length and the start time of each interruption.
+Count a conversation once even if it includes several questions.
+\begin{center}
+\begin{tabular}{llll}
+\toprule
+Session & Start & End & Interruption times \\
+\midrule
+A & 09:00 & 10:00 & 09:12, 09:48 \\
+B & 13:00 & 15:00 & 13:15, 14:03, 14:25 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\backmatter
+\chapter{Acknowledgements}
+I thank my supervisor for helping refine the observation protocol
+and the studio team for testing the recording sheet.
+\end{document}

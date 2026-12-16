@@ -8,6 +8,12 @@ Write with **Easy LaTeX Free** or connect models from **OpenAI (ChatGPT via Code
 
 ![A draft request in the AI panel asks the agent to explain the cooling equation shown in the visual editor and compile the PDF](docs/images/ai-workspace.png)
 
+## Start from a template
+
+Open **Templates** in the sidebar to browse 36 templates, 18 in English and 18 in Vietnamese. Filter by category or language, or search by keyword. Choose a template to preview its pages, enter a name, and click **Create project**. You can also select a template in **New project** or keep **Blank document**.
+
+Each project gets its own editable files. The thesis includes separate chapter files, and **Research paper** includes a BibTeX database. [View the gallery](docs/images/templates.png)
+
 ## Connect a model
 
 Open **AI settings** using the gear in the AI panel. If your provider shows **Install**, install its agent first, then choose **Sign in** or **API key**.

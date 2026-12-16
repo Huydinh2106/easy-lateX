@@ -1,0 +1,58 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=23mm]{geometry}
+\usepackage{lmodern,amsmath,booktabs,listings,xcolor}
+\definecolor{ink}{HTML}{192C48}
+\definecolor{blue}{HTML}{1A56A3}
+\definecolor{mist}{HTML}{EDF3FA}
+\lstset{language=Python,basicstyle=\ttfamily\small,keywordstyle=\color{blue}\bfseries,
+  backgroundcolor=\color{mist},frame=single,rulecolor=\color{mist},
+  numbers=left,numberstyle=\scriptsize\color{blue},xleftmargin=18pt,
+  showstringspaces=false,columns=fullflexible,keepspaces=true}
+\setlength{\parindent}{0pt}
+\begin{document}
+{\ttfamily\bfseries\color{blue} ALGORITHMS \hfill NOTE 07}\par
+\bigskip
+{\sffamily\Huge\bfseries\color{ink} A moving average in one pass\par}
+\medskip
+Maya Patel \hfill Python 3\par
+{\color{ink}\rule{\linewidth}{1pt}}
+
+\section*{The idea}
+For a sequence of readings, report the mean of every consecutive
+window of $k$ values. When the window shifts, one value leaves and
+one enters. Update the sum instead of adding all $k$ terms again.
+\[
+ S_{i+1}=S_i-x_i+x_{i+k},\qquad \bar{x}_{i+1}=S_{i+1}/k.
+\]
+
+\section*{Implementation}
+\begin{lstlisting}
+def moving_average(values, k):
+    if not 1 <= k <= len(values):
+        raise ValueError("Invalid window size")
+    total = sum(values[i] for i in range(k))
+    yield total / k
+    for i in range(k, len(values)):
+        total += values[i] - values[i - k]
+        yield total / k
+\end{lstlisting}
+
+\section*{Worked example}
+Take the readings $[2,4,6,8,10]$ with $k=3$.
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+Window & Change & Sum & Mean \\
+\midrule
+$2,4,6$   & Initial & 12 & 4 \\
+$4,6,8$   & $-2+8$ & 18 & 6 \\
+$6,8,10$  & $-4+10$ & 24 & 8 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section*{Cost and edge cases}
+For a list with constant-time indexing, the generator takes $O(n)$
+time and $O(1)$ extra space. A window of one returns each reading.
+A window covering the entire list yields a single mean.
+\end{document}

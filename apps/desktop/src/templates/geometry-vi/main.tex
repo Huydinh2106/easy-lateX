@@ -1,0 +1,66 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[12pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=21mm]{geometry}
+\usepackage{tikz,amsmath}
+\definecolor{teal}{HTML}{06746A}
+\definecolor{light}{HTML}{E3F5F0}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\pagestyle{empty}
+% Đổi thành \loigiaitrue để in lời giải thay cho dòng chấm.
+\newif\ifloigiai
+\loigiaifalse
+\newcommand{\traloi}[1]{\par\ifloigiai
+  \textcolor{teal}{\textbf{Gợi ý.} #1}\else
+  \dotfill\par\medskip\dotfill\fi\par}
+
+\begin{document}
+{\sffamily\bfseries\color{teal} PHIẾU HỌC TẬP \hfill HÌNH HỌC 8}\par
+{\sffamily\Huge\bfseries Đường trung bình\par}
+Họ và tên \dotfill \quad Lớp \makebox[34mm]{\dotfill}\par
+{\color{teal}\rule{\linewidth}{1.5pt}}
+
+Cho tam giác $ABC$. Gọi $M$ và $N$ lần lượt là trung điểm của $AB$
+và $AC$. Biết $BC=12$ cm và chiều cao từ $A$ xuống $BC$ bằng $8$ cm.
+\begin{center}
+\begin{tikzpicture}[x=.7cm,y=.7cm,thick]
+  \coordinate (A) at (4,8);
+  \coordinate (B) at (0,0);
+  \coordinate (C) at (12,0);
+  \coordinate (M) at (2,4);
+  \coordinate (N) at (8,4);
+  \fill[light] (A)--(M)--(N)--cycle;
+  \draw (A) node[above] {$A$} -- (B) node[below left] {$B$}
+     -- node[below] {12 cm} (C) node[below right] {$C$} -- cycle;
+  \draw[dashed,gray] (A) -- (4,0) node[below] {$H$};
+  \draw (4,.35) -- (4.35,.35) -- (4.35,0);
+  \draw[teal,very thick] (M) node[left] {$M$} -- (N) node[right] {$N$};
+  \foreach \p in {M,N} \fill[teal] (\p) circle (2pt);
+\end{tikzpicture}
+\end{center}
+
+\textbf{1. Nhận biết.} Đoạn thẳng $MN$ có quan hệ gì với cạnh $BC$?
+Nêu định lý em đã dùng.
+\traloi{Theo định lý đường trung bình của tam giác, $MN\parallel BC$
+và $MN=\frac12 BC$.}
+
+\textbf{2. Tính toán.} Tính độ dài $MN$ và diện tích tam giác $ABC$.
+\traloi{Ta có $MN=6$ cm và $S_{ABC}=\frac12\cdot 12\cdot 8=48$ cm$^2$.}
+
+\textbf{3. Vận dụng.} Phần tô màu chiếm bao nhiêu phần diện tích
+tam giác $ABC$? Tính diện tích phần còn lại.
+\traloi{Tam giác $AMN$ có đáy và chiều cao bằng một nửa các độ dài
+tương ứng của $ABC$. Phần tô màu chiếm $\frac14$, còn lại $36$ cm$^2$.}
+
+\vfill
+{\small\itshape Tự đánh giá \hfill Em cần ôn lại \makebox[80mm]{\dotfill}}
+\end{document}

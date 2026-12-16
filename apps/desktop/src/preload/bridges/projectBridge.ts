@@ -4,7 +4,7 @@ import { channels } from "../../shared/constants/channels";
 
 export const projectBridge: DesktopApi["project"] = {
   open: () => ipcRenderer.invoke(channels.projectOpen),
-  create: (name) => ipcRenderer.invoke(channels.projectCreate, name),
+  create: (name, templateId) => ipcRenderer.invoke(channels.projectCreate, name, templateId),
   chooseProjectsDirectory: () => ipcRenderer.invoke(channels.projectChooseProjectsDirectory),
   openRecent: (workspacePath) => ipcRenderer.invoke(channels.projectOpenRecent, workspacePath),
   recent: () => ipcRenderer.invoke(channels.projectRecent),

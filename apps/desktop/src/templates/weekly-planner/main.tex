@@ -1,0 +1,52 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=17mm]{geometry}
+\usepackage{lmodern,amssymb,tikz}
+\definecolor{ink}{HTML}{20384B}
+\definecolor{sky}{HTML}{DBF0F1}
+\definecolor{apricot}{HTML}{FFE2BC}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\pagestyle{empty}
+
+% The two columns hold appointments and tasks for each day.
+\newcommand{\dayrow}[2]{%
+\begin{tikzpicture}[x=.1\linewidth,y=1mm]
+  \fill[#2,rounded corners=3pt] (0,0) rectangle (1.6,22);
+  \node[font=\bfseries] at (.8,11) {#1};
+  \foreach \y in {4,12,20} {
+    \draw[ink!30] (1.8,\y)--(5.5,\y);
+    \draw[ink!30] (6.2,\y)--(9.95,\y);
+    \draw[ink!65] (5.85,\y-1.5) rectangle ++(.17,3);
+  }
+\end{tikzpicture}\par\smallskip}
+
+\begin{document}
+\color{ink}
+{\Huge\bfseries Weekly planner}\hfill Week of \makebox[44mm]{\dotfill}\par
+\medskip
+\rule{\linewidth}{1pt}\par
+\bigskip
+\textbf{Three priorities}\par
+\medskip
+$\square$ \dotfill\quad $\square$ \dotfill\quad $\square$ \dotfill\par
+\bigskip
+\hspace*{.18\linewidth}\makebox[.40\linewidth][l]{\textbf{Appointments}}
+\textbf{Tasks}\par\medskip
+\dayrow{Mon}{sky}
+\dayrow{Tue}{sky}
+\dayrow{Wed}{sky}
+\dayrow{Thu}{sky}
+\dayrow{Fri}{sky}
+\dayrow{Sat}{apricot}
+\dayrow{Sun}{apricot}
+\vfill
+\begin{minipage}{.47\linewidth}
+\textbf{What went well}\par\bigskip
+\dotfill\par\bigskip\dotfill
+\end{minipage}\hfill
+\begin{minipage}{.47\linewidth}
+\textbf{Carry over to next week}\par\bigskip
+\dotfill\par\bigskip\dotfill
+\end{minipage}
+\end{document}

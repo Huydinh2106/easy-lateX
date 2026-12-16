@@ -53,6 +53,7 @@ On **Windows & Linux**, the OS native menu bar is hidden; all workspace menus li
 
 ### Project Dashboard
 - **Create a new project**: Click **New project** (or press `Ctrl+N`), enter a project name (1–80 characters), and click **Create project**. Easy LaTeX creates a folder with starter `main.tex` and `.gitignore` inside the default projects folder (`Documents/Easy LaTeX`).
+- **Start from a template.** Open **Templates** in the sidebar. Search by keyword or filter by category and language. Select a card to preview the pages, edit the project name, and click **Create project**. The **Template** menu in **New project** offers the same choices and defaults to **Blank document**.
 - **Change default projects folder**: In the **Create a LaTeX project** dialog, click **Change folder**.
 - **Open an existing folder**: Click **Open project** and select any local folder containing `.tex` files.
 - **Recent projects**: Filter by `All`, `Available`, or `Missing`; search by project name or path; switch between **Grid view** (with PDF cover thumbnails) and **List view**; click `×` on a card to remove it from recents (this does not delete files on disk).

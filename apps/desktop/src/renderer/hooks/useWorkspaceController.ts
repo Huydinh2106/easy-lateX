@@ -394,11 +394,11 @@ export function useWorkspaceController() {
     }
   }, [hydrateProject, save]);
 
-  const createProject = useCallback(async (name: string): Promise<boolean> => {
+  const createProject = useCallback(async (name: string, templateId?: string): Promise<boolean> => {
     if (dirtyRef.current && !await save()) return false;
     setError(null);
     try {
-      const result = await window.desktop.project.create(name);
+      const result = await window.desktop.project.create(name, templateId);
       await hydrateProject(result);
       return true;
     } catch (caught) {

@@ -56,8 +56,12 @@ project dashboard with a separate shared-project hub.
 - `Projects` contains recent folders and the signed-in account's projects in one
   list. A folder bound to a server project appears only once. Cards show whether
   collaboration is enabled rather than separate Local and Shared project types.
-- `New project` asks for a name and creates a starter `main.tex` plus `.gitignore`
-  in the configured projects folder. No account or separate creation mode is needed.
+- `New project` defaults to a blank document. The user can select a template
+  before creating the folder. Each project gets `main.tex`, `.gitignore` and
+  any additional source files from the selected template.
+- `Templates` filters the bundled catalog by category, language and keyword.
+  Selecting a card opens the creation dialog with page previews and a suggested
+  project name. Preview images stay in the application.
 - **Collaborate** on a card or in the editor saves pending changes, requests
   sign-in when needed and activates collaboration on that project. A persisted
   backend-scoped folder binding keeps its identity across restart and sign-out;
@@ -88,8 +92,7 @@ project dashboard with a separate shared-project hub.
   path is allowed only when it is already in trusted settings.
 - Missing folders stay visible with an explicit state and a recoverable error.
 - Removing a recent entry only forgets its path; it never deletes project files.
-- Starred projects and templates may be visible as disabled navigation context;
-  they must not pretend that unavailable features or data already exist.
+- Starred projects remain disabled until the feature is available.
 - The footer states that the workspace is private and filesystem-backed.
 
 The dashboard follows this layout:

@@ -1,0 +1,74 @@
+\documentclass[12pt,a4paper,oneside]{report}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[left=32mm,right=25mm,top=26mm,bottom=28mm]{geometry}
+\usepackage{booktabs,amsmath,xcolor}
+\usepackage[hidelinks]{hyperref}
+\definecolor{navy}{HTML}{17385B}
+\linespread{1.22}
+
+% Điền thông tin trên bìa rồi chỉnh từng chương trong các tệp riêng.
+\begin{document}
+\begin{titlepage}
+\centering\color{navy}
+{\large TRƯỜNG ĐẠI HỌC MINH HỌA\par}
+\textbf{KHOA CÔNG NGHỆ THÔNG TIN}\par
+\rule{45mm}{0.6pt}\par
+\vspace{25mm}
+{\Large Nguyễn Minh An\par}
+\vspace{16mm}
+\rule{\linewidth}{1.4pt}\par
+\bigskip
+{\LARGE\bfseries TÌM KIẾM TÀI LIỆU\\[5pt] TIẾNG VIỆT KHÔNG DẤU\par}
+\medskip
+\rule{\linewidth}{0.5pt}\par
+\vspace{12mm}
+{\large\bfseries KHÓA LUẬN TỐT NGHIỆP\par}
+Ngành Khoa học máy tính\par
+\vfill
+\begin{tabular}{ll}
+Mã sinh viên & 22010001 \\
+Giảng viên hướng dẫn & TS. Trần Thu Hà
+\end{tabular}
+\vfill
+\textbf{Hà Nội, 2026}
+\end{titlepage}
+
+\pagenumbering{roman}
+\chapter*{Tóm tắt}
+Khi gõ \emph{ban do}, người đọc có thể muốn tìm \emph{bản đồ} hoặc
+\emph{bàn đỏ}. Khóa luận khảo sát cách mở rộng kết quả tìm kiếm mà
+vẫn ưu tiên những tiêu đề khớp với dấu người đọc đã nhập.
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+\input{gioi-thieu}
+\input{danh-gia}
+
+\chapter*{Kết luận}
+\addcontentsline{toc}{chapter}{Kết luận}
+Bỏ dấu giúp tìm thêm tài liệu nhưng có thể làm lẫn nghĩa.
+Bước tiếp theo là thử nghiệm với truy vấn dài hơn và ghi lại
+vị trí của kết quả đầu tiên mà người đọc lựa chọn.
+
+\begin{thebibliography}{9}
+\bibitem{dulieu} Nguyễn Minh An, \emph{Bộ tiêu đề minh họa},
+Phụ lục A, 2026.
+\end{thebibliography}
+
+\appendix
+\chapter{Bộ tiêu đề minh họa}
+\begin{enumerate}
+  \item Bản đồ giao thông
+  \item Bàn đỏ trong phòng đọc
+  \item Bản đồ địa hình
+\end{enumerate}
+\end{document}

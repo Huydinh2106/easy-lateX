@@ -1,0 +1,101 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=21mm]{geometry}
+\usepackage{lmodern,tikz}
+\usepackage[hidelinks]{hyperref}
+\definecolor{ink}{HTML}{222045}
+\definecolor{lavender}{HTML}{DCD9FF}
+\definecolor{violet}{HTML}{5940B5}
+\definecolor{lime}{HTML}{D9F285}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\pagestyle{empty}
+
+% Replace the two illustrations with your work or edit the TikZ shapes.
+\begin{document}
+\color{ink}
+\textbf{ARI KIM \quad / \quad PRODUCT DESIGN}\hfill 01 \quad / \quad 02\par
+{\color{violet}\rule{\linewidth}{2pt}}\par
+\bigskip
+{\Huge\bfseries A seat by the window\par}
+{\Large Finding a quiet place to read on campus\par}
+\medskip
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \fill[lavender,rounded corners=7pt] (0,0) rectangle (15,8);
+  \fill[white,rounded corners=5pt] (1.3,1) rectangle (13.7,7);
+  \node[anchor=west,font=\large\bfseries] at (2,6.2) {Reading room};
+  \node[anchor=east,text=violet,font=\small\bfseries] at (13,6.2) {Level 02};
+  \draw[lavender,thick] (2,5.6)--(13,5.6);
+  \foreach \x in {0,1,2,3,4,5}{
+    \foreach \y in {0,1,2}{
+      \fill[lavender,rounded corners=3pt] (2.2+1.1*\x,2+.99*\y) rectangle ++(.79,.66);
+    }
+  }
+  \foreach \x/\y in {0/2,2/0,4/1,5/2}
+    \fill[violet,rounded corners=3pt] (2.2+1.1*\x,2+.99*\y) rectangle ++(.79,.66);
+  \fill[lime,rounded corners=4pt] (9.5,1.8) rectangle (13,5.05);
+  \node[align=center,font=\large\bfseries] at (11.25,3.45) {4 seats\\available};
+\end{tikzpicture}
+\end{center}
+\begin{minipage}[t]{.30\linewidth}
+\textbf{\color{violet} ROLE}\par
+Product designer\par
+\textbf{\color{violet} TIME FRAME}\par
+Four weeks\par
+\textbf{\color{violet} DELIVERABLE}\par
+Interactive prototype
+\end{minipage}\hfill
+\begin{minipage}[t]{.62\linewidth}
+\textbf{\color{violet} THE CHALLENGE}\par
+Students arriving between classes walked through three floors to find
+a desk. I designed a room view that shows free seats before they enter
+the building.\par
+\textbf{\color{violet} DESIGN DECISION}\par
+I replaced a list of desk numbers with a floor plan. The seat count
+stays next to the plan so readers can compare floors at a glance.
+\end{minipage}
+\vfill
+\href{https://example.org/ari}{example.org/ari}\hfill
+\href{mailto:ari@example.org}{ari@example.org}
+\newpage
+
+\textbf{ARI KIM \quad / \quad PRODUCT DESIGN}\hfill 02 \quad / \quad 02\par
+{\color{violet}\rule{\linewidth}{2pt}}\par
+\bigskip
+{\Huge\bfseries Testing the first click\par}
+{\Large From a color key to an explicit seat label\par}
+\bigskip
+
+\section*{Task}
+Five classmates tried to find an available desk next to a window.
+I recorded the first desk each person selected and asked how they
+read the symbols.
+
+\begin{center}
+\begin{tikzpicture}
+  \fill[lavender,rounded corners=6pt] (0,0) rectangle (7,5);
+  \fill[lime,rounded corners=6pt] (7.5,0) rectangle (14.5,5);
+  \node[font=\bfseries] at (3.5,4.3) {First version};
+  \node[font=\bfseries] at (11,4.3) {Revised version};
+  \fill[violet,rounded corners=4pt] (2.6,1.8) rectangle (4.4,3.35);
+  \fill[ink,rounded corners=4pt] (9.6,1.8) rectangle (12.4,3.35);
+  \node[white,font=\bfseries] at (11,2.57) {A4 / Free};
+  \node at (3.5,.85) {Color only};
+  \node at (11,.85) {Number and status};
+\end{tikzpicture}
+\end{center}
+
+\section*{What changed}
+Two participants interpreted purple as occupied. I added the seat
+number and status directly to each desk and changed the
+background to make the label easier to read.
+
+\section*{Next test}
+I would repeat the task with a new group and a screen reader, then
+compare successful first selections and time to completion.
+\vfill
+\href{https://example.org/ari}{example.org/ari}\hfill
+\href{mailto:ari@example.org}{ari@example.org}
+\end{document}

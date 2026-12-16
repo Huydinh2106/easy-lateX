@@ -1,0 +1,90 @@
+\newcommand{\DoNotLoadEpstopdf}{}
+\documentclass[aspectratio=169,11pt]{beamer}
+\usepackage{lmodern,tikz}
+\definecolor{navy}{HTML}{101F38}
+\definecolor{pool}{HTML}{2560DE}
+\definecolor{sky}{HTML}{C5EDFF}
+\definecolor{mint}{HTML}{89F6CA}
+\setbeamercolor{normal text}{fg=navy}
+\setbeamercolor{structure}{fg=pool}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{footline}[frame number]
+\title{Loopdesk}
+\author{Riley Lane}
+
+\begin{document}
+{
+\setbeamercolor{background canvas}{bg=pool}
+\begin{frame}[plain]
+\begin{tikzpicture}[remember picture,overlay]
+  \coordinate (hub) at ([xshift=-3.4cm]current page.east);
+  \foreach \y/\shade in {1.45/sky,0/mint,-1.45/navy}{
+    \draw[\shade,line width=8mm,rounded corners=6mm]
+     ([shift={(-1.8,\y)}]hub) -- ++(1.3,1.2) -- ++(2.4,0) -- ++(-1.3,-1.2) -- cycle;
+  }
+\end{tikzpicture}
+\color{white}
+{\small\bfseries PILOT PROPOSAL \quad / \quad 2026}\par
+\vspace{12mm}
+{\fontsize{34}{38}\selectfont\bfseries\inserttitle\par}
+\medskip
+{\large Shared equipment, one booking calendar.\par}
+\vspace{13mm}
+\textcolor{mint}{\bfseries\insertauthor}\quad / \quad Product lead
+\end{frame}
+}
+
+\begin{frame}{The problem}
+\noindent{\huge\bfseries Two teams arrive for one camera.\par}
+\bigskip
+A studio uses a spreadsheet for reservations and a separate log
+for returns. Staff have to reconcile both before a class can begin.
+\bigskip
+\begin{block}{Who feels it first?}
+Lab assistants spend the first minutes of every workshop tracking down gear.
+\end{block}
+\end{frame}
+
+\begin{frame}{One record from booking to return}
+\begin{columns}[T,onlytextwidth]
+\column{.3\textwidth}
+{\Huge\color{pool}01}\par\medskip
+\textbf{Reserve}\par
+Choose a free time and assign a kit.
+\column{.3\textwidth}
+{\Huge\color{pool}02}\par\medskip
+\textbf{Collect}\par
+Confirm the handoff at the desk.
+\column{.3\textwidth}
+{\Huge\color{pool}03}\par\medskip
+\textbf{Return}\par
+Mark the kit ready for the next team.
+\end{columns}
+\end{frame}
+
+\begin{frame}{What the pilot will measure}
+\begin{columns}[T,onlytextwidth]
+\column{.47\textwidth}
+{\Huge\bfseries\color{pool} 5 minutes}\par\medskip
+Target median handoff time, measured from arrival to collection.
+\column{.47\textwidth}
+{\Huge\bfseries\color{pool} 95\%}\par\medskip
+Target share of returns recorded before the next reservation.
+\end{columns}
+\vfill
+\small Compare one baseline week with three weeks using Loopdesk.
+\end{frame}
+
+\begin{frame}{Join the first two studios}
+\Large
+We are looking for two campus studios to run a four-week trial.
+\bigskip
+\begin{itemize}
+  \item Bring a list of ten shared kits.
+  \item Name one person to review the results.
+\end{itemize}
+\vfill
+\textcolor{pool}{\textbf{pilot@example.org}}
+\end{frame}
+\end{document}

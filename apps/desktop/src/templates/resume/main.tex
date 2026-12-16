@@ -1,0 +1,57 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=.85in]{geometry}
+\usepackage{lmodern,enumitem}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlist[itemize]{leftmargin=1.4em,itemsep=3pt,topsep=5pt}
+\newcommand{\heading}[1]{\par\bigskip{\large\scshape #1\par}
+  \vspace{-5pt}\rule{\linewidth}{.5pt}\par\smallskip}
+
+\begin{document}
+\begin{center}
+{\Huge\bfseries Jordan Lee}\par
+\medskip
+Portland, OR \quad $\cdot$ \quad
+\href{mailto:jordan@example.org}{jordan@example.org} \quad $\cdot$ \quad
+\href{https://example.org/jordan}{example.org/jordan}
+\end{center}
+
+\heading{Profile}
+Software engineer who builds offline tools for field teams.
+Four years of experience developing web applications, testing
+synchronization and mentoring junior engineers.
+
+\heading{Experience}
+\textbf{Software Engineer} \hfill July 2023 -- Present\\
+\emph{Fieldbook Studio, Portland, OR}
+\begin{itemize}
+  \item Built a local queue for inspection reports so crews could finish a shift without a network connection.
+  \item Reduced median sync time from 12 seconds to 4 seconds by uploading only changed fields.
+  \item Paired with two early-career developers to add recovery tests for interrupted uploads.
+\end{itemize}
+\medskip
+\textbf{Junior Developer} \hfill June 2022 -- June 2023\\
+\emph{Harbor Maps, Remote}
+\begin{itemize}
+  \item Designed keyboard navigation for a searchable map of 320 public spaces.
+  \item Converted manual release checks into 24 automated browser tests.
+\end{itemize}
+
+\heading{Selected projects}
+\textbf{Trail Log} \hfill TypeScript, SQLite\\
+Created a field notebook that exports timestamped observations to CSV
+and flags duplicate entries before merging a team log.
+
+\medskip
+\textbf{Route Reader} \hfill Python, PostgreSQL\\
+Published a small command-line tool for comparing two transit schedules
+and reporting changed stops.
+
+\heading{Education}
+\textbf{B.S. in Computer Science}, North Valley College \hfill 2022
+
+\heading{Skills}
+\textbf{Languages} \quad TypeScript, Python, SQL\\
+\textbf{Tools} \quad React, Node.js, PostgreSQL, Git, Playwright
+\end{document}

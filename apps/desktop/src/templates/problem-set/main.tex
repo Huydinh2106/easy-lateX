@@ -1,0 +1,46 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=24mm]{geometry}
+\usepackage{lmodern,amsmath,amssymb,xcolor}
+\definecolor{rust}{HTML}{A6411E}
+\setlength{\parindent}{0pt}
+% Change to \solutionstrue for the instructor copy.
+\newif\ifsolutions
+\solutionsfalse
+\newcommand{\answer}[2]{\ifsolutions\par\medskip
+  \textcolor{rust}{\textbf{Solution.}} #2\par\else\vspace{#1}\fi}
+
+\begin{document}
+{\sffamily\bfseries DISCRETE MATHEMATICS \hfill WEEK 04}\par
+{\color{rust}\rule{\linewidth}{2pt}}
+\begin{center}
+{\huge\bfseries Counting paths}\\[6pt]
+Problem set 4 \quad / \quad 20 points
+\end{center}
+Name \dotfill \quad Section \dotfill
+\bigskip
+
+Show your reasoning. You may leave answers in factorial form.
+
+\section*{1 \quad A route across town \hfill \small 6 points}
+A walk from home to the library takes three blocks east and two
+blocks north. How many different shortest routes are possible?
+\answer{29mm}{Choose the positions of the two northward steps.
+There are $\binom{5}{2}=10$ routes.}
+
+\section*{2 \quad A stop at the bakery \hfill \small 6 points}
+The bakery is one block east and one block north of home. How many
+of the shortest routes in Problem 1 pass through it?
+\answer{32mm}{There are two ways to reach the bakery and three ways
+to continue to the library, giving $2\cdot 3=6$ routes.}
+
+\section*{3 \quad A general rule \hfill \small 8 points}
+Let $P(m,n)$ count paths from $(0,0)$ to $(m,n)$ using only east
+and north steps. For $m,n\geq 1$, explain why
+\[
+  P(m,n)=P(m-1,n)+P(m,n-1).
+\]
+What are the values on the two axes?
+\answer{30mm}{The final step comes from exactly one of the two
+neighbours to the west or south. On either axis there is only
+one path, so $P(m,0)=P(0,n)=1$.}
+\end{document}

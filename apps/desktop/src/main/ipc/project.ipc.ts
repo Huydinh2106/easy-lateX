@@ -9,9 +9,12 @@ export function registerProjectIpc(workspace: ProjectService, getWindow: () => B
     assertTrustedSender(event, window?.webContents ?? null);
     return workspace.open(window);
   });
-  ipcMain.handle(channels.projectCreate, async (event, value: unknown) => {
+  ipcMain.handle(channels.projectCreate, async (event, value: unknown, templateId?: unknown) => {
     assertTrustedSender(event, getWindow()?.webContents ?? null);
-    return workspace.create(assertString(value, "Project name", 80));
+    return workspace.create(
+      assertString(value, "Project name", 80),
+      templateId === undefined ? undefined : assertString(templateId, "Template ID", 80)
+    );
   });
   ipcMain.handle(channels.projectChooseProjectsDirectory, async (event) => {
     const window = getWindow();

@@ -1,0 +1,71 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=20mm]{geometry}
+\usepackage{amsmath,booktabs,tabularx,tikz}
+\definecolor{plum}{HTML}{503782}
+\definecolor{lilac}{HTML}{F0ECFC}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{empty}
+\newcommand{\muc}[1]{\par\bigskip{\sffamily\large\bfseries\color{plum}#1\par}\medskip}
+
+\begin{document}
+\setlength{\fboxsep}{7mm}
+\colorbox{plum}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep}
+\color{white}\sffamily
+\textbf{ĐỀ CƯƠNG ÔN TẬP}\hfill VẬT LÝ 10\par\medskip
+{\Huge\bfseries Chuyển động thẳng\par}
+\end{minipage}}
+
+\muc{01 \quad Đại lượng và đơn vị}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+\textbf{Ký hiệu} & \textbf{Ý nghĩa} & \textbf{Đơn vị SI} \\
+\midrule
+$x$, $x_0$ & Tọa độ ở thời điểm $t$ và lúc đầu & m \\
+$v$, $v_0$ & Vận tốc ở thời điểm $t$ và lúc đầu & m/s \\
+$a$ & Gia tốc, tức độ biến thiên vận tốc trên một đơn vị thời gian & m/s$^2$ \\
+\bottomrule
+\end{tabularx}
+
+\muc{02 \quad Công thức khi gia tốc không đổi}
+\colorbox{lilac}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep}
+\centering\large
+$\displaystyle v=v_0+at \qquad\quad x=x_0+v_0t+\frac12 at^2$
+\end{minipage}}
+Chọn chiều dương trước khi thay số. Khi $a=0$, vận tốc giữ nguyên.
+
+\muc{03 \quad Đọc đồ thị vận tốc theo thời gian}
+\begin{minipage}{.48\linewidth}
+\centering
+\begin{tikzpicture}[x=1cm,y=.42cm]
+  \fill[lilac] (0,0)--(0,2)--(4,8)--(4,0)--cycle;
+  \draw[->] (0,0)--(5,0) node[right] {$t$ (s)};
+  \draw[->] (0,0)--(0,10) node[above] {$v$ (m/s)};
+  \draw[gray,dashed] (0,8) node[left] {8} -- (4,8)--(4,0) node[below] {4};
+  \draw[plum,very thick] (0,2) node[left] {2} -- (4,8);
+  \node[below left] at (0,0) {0};
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}{.47\linewidth}
+\textbf{Độ dốc} cho biết gia tốc.
+\[a=\frac{8-2}{4}=1{,}5\ \mathrm{m/s^2}.\]
+\textbf{Diện tích hình thang} cho biết độ dịch chuyển trong bốn giây.
+\[\Delta x=\frac{2+8}{2}\cdot 4=20\ \mathrm{m}.\]
+\end{minipage}
+
+\muc{04 \quad Tự kiểm tra}
+Nếu vật tiếp tục với cùng gia tốc trong hai giây nữa, vận tốc và độ
+dịch chuyển tính từ lúc đầu bằng bao nhiêu?
+\vfill
+{\small\color{plum} Đối chiếu kết quả \hfill $v=11$ m/s \quad $\Delta x=39$ m}
+\end{document}

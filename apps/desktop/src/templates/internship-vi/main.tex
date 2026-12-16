@@ -1,0 +1,70 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=25mm]{geometry}
+\usepackage{xcolor,booktabs,tabularx}
+\definecolor{navy}{HTML}{1B365D}
+\definecolor{gold}{HTML}{D69A3D}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{7pt}
+\renewcommand{\arraystretch}{1.35}
+
+% Chỉnh thông tin trên bìa và cập nhật tệp nhat-ky.tex theo từng tuần.
+\begin{document}
+\begin{titlepage}
+\sffamily\color{navy}
+\textbf{ĐẠI HỌC MINH HỌA}\hfill KHOA THIẾT KẾ\par
+{\color{gold}\rule{\linewidth}{2pt}}\par
+\vspace{30mm}
+{\large\bfseries BÁO CÁO THỰC TẬP\par}
+\bigskip
+{\Huge\bfseries Thiết kế trải nghiệm\\[6pt] tại phòng đọc thiếu nhi\par}
+\bigskip
+{\Large Trung tâm Văn hóa Mùa Hạ\par}
+\vspace{12mm}
+{\color{gold}\rule{30mm}{4pt}}\par
+\vfill
+\begin{tabular}{@{}ll}
+Sinh viên & \textbf{Lê Minh Châu} \\
+Mã sinh viên & 2204026 \\
+Lớp & Thiết kế 04 \\
+Người hướng dẫn & Nguyễn An Chi \\
+Thời gian & 01/06/2026 -- 26/06/2026 \\
+\end{tabular}
+\vfill
+ĐÀ NẴNG \hfill 2026
+\end{titlepage}
+
+\section{Đơn vị và vị trí thực tập}
+Trung tâm Văn hóa Mùa Hạ vận hành một phòng đọc dành cho trẻ em.
+Tôi tham gia nhóm thiết kế bảng chỉ dẫn, phụ trách quan sát lối đi
+và thử các cách đánh dấu kệ sách.
+
+\section{Nhiệm vụ}
+\begin{enumerate}
+  \item Ghi lại những vị trí bạn đọc thường dừng để hỏi đường.
+  \item Thiết kế hai phiên bản nhãn cho ba kệ truyện.
+  \item Bàn giao bộ nhãn có thể in trên giấy A4.
+\end{enumerate}
+
+\input{nhat-ky}
+
+\section{Kết quả và bài học}
+Bộ nhãn cuối cùng kết hợp số kệ, biểu tượng và tên chủ đề. Khi thử
+bản in đen trắng, tôi phát hiện hai biểu tượng có đường nét quá giống
+nhau. Tôi thay một biểu tượng trước khi bàn giao.
+
+\section{Nhận xét của người hướng dẫn}
+\dotfill\par\medskip\dotfill\par
+\begin{flushright}
+\textbf{Người hướng dẫn}\\
+\emph{(Ký và ghi rõ họ tên)}
+\end{flushright}
+\end{document}

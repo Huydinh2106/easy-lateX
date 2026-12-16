@@ -74,6 +74,7 @@ const renderPdfCoverMock = vi.hoisted(() => vi.fn().mockResolvedValue(null));
 vi.mock('../src/renderer/hooks/useWorkspaceController', () => ({ useWorkspaceController: () => workspace }));
 vi.mock('../src/renderer/features/pdf/renderPdfCover', () => ({ renderPdfCover: renderPdfCoverMock }));
 import { App } from '../src/renderer/App';
+import { projectTemplates } from '../src/templates/catalog';
 
 const anonymous: AccountState = { configured: true, googleEnabled: false, account: null, recovery: false };
 const signedIn: AccountState = { ...anonymous, account: { id: 'alice', displayName: 'Alice', email: 'alice@example.test' } };
@@ -135,6 +136,65 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Local projects dashboard and covers', () => {
+  it('shows every built-in template and updates the visible count for language and keyword filters', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }));
+    const gallery = within(screen.getByRole('region', { name: 'Project templates' }));
+    const language = gallery.getByRole('combobox', { name: 'Template language' });
+    expect(new Set(projectTemplates.map(item => item.id)).size).toBe(projectTemplates.length);
+    expect(gallery.getByRole('status')).toHaveTextContent(`${projectTemplates.length} templates`);
+    for (const value of ['vi', 'en']) {
+      fireEvent.change(language, { target: { value } });
+      const entries = projectTemplates.filter(item => item.language === value);
+      expect(gallery.getByRole('status')).toHaveTextContent(`${entries.length} templates`);
+      for (const item of entries) expect(gallery.getByText(item.title)).toBeVisible();
+    }
+    fireEvent.change(gallery.getByRole('searchbox'), { target: { value: 'bieu do gantt' } });
+    expect(gallery.getByRole('status')).toHaveTextContent(/^1 template$/);
+    expect(gallery.getByText('Gantt chart')).toBeVisible();
+  });
+
+  it('filters templates without Vietnamese accents and creates a project from a multi-page preview', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Academic' }));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Template language' }), { target: { value: 'vi' } });
+    expect(screen.queryByText('Research paper')).not.toBeInTheDocument();
+    const search = screen.getByRole('searchbox', { name: 'Search templates' });
+    fireEvent.change(search, { target: { value: 'khoa luan' } });
+    expect(screen.queryByText('Bảo vệ khóa luận')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Khóa luận tốt nghiệp/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    expect(dialog.getByLabelText('Project name')).toHaveValue('Khóa luận tốt nghiệp');
+    expect(dialog.getByRole('button', { name: 'Previous page' })).toBeDisabled();
+    fireEvent.click(dialog.getByRole('button', { name: 'Next page' }));
+    expect(dialog.getByRole('img', { name: /page 2/ })).toHaveAttribute('src', expect.stringContaining('page-2.webp'));
+    fireEvent.change(dialog.getByLabelText('Project name'), { target: { value: 'Khóa luận của tôi' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Create project' }));
+    await waitFor(() => expect(workspace.createProject).toHaveBeenCalledWith('Khóa luận của tôi', 'thesis-vi'));
+    expect(search).toHaveValue('khoa luan');
+  });
+
+  it('clears empty filters, returns to Projects and keeps a typed name when changing templates', async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Templates' }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'nothing-matches' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByText('Đề kiểm tra Toán')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }));
+    const dialog = within(screen.getByRole('dialog'));
+    const template = dialog.getByRole('combobox', { name: 'Template' });
+    expect(template).toHaveValue('');
+    fireEvent.change(dialog.getByLabelText('Project name'), { target: { value: 'My notes' } });
+    fireEvent.change(template, { target: { value: 'lecture-notes' } });
+    expect(dialog.getByRole('img', { name: /Lecture notes/ })).toBeVisible();
+    expect(dialog.getByLabelText('Project name')).toHaveValue('My notes');
+    fireEvent.keyDown(template, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(workspace.createProject).not.toHaveBeenCalled();
+  });
+
   it('renders PDF cover thumbnails without per-card Collaborate buttons and creates local projects directly', async () => {
     render(<App />);
     await waitFor(() => expect(auth.state).toHaveBeenCalled());

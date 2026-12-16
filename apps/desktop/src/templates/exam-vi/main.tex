@@ -1,0 +1,69 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=23mm]{geometry}
+\usepackage{amsmath,xcolor}
+\definecolor{ink}{HTML}{1D4776}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{8pt}
+\pagestyle{empty}
+
+% Đổi thành \dapantrue để tô đậm đáp án đúng.
+\newif\ifdapan
+\dapanfalse
+\newcommand{\True}{\ifdapan\color{ink}\bfseries *\fi}
+\newcounter{cau}
+\newcommand{\Cau}{\par\refstepcounter{cau}\textbf{Câu \thecau. }\ignorespaces}
+\newcommand{\Bon}[4]{\par\noindent
+  \makebox[.25\linewidth][l]{A. #1}\makebox[.25\linewidth][l]{B. #2}%
+  \makebox[.25\linewidth][l]{C. #3}\makebox[.25\linewidth][l]{D. #4}\par}
+\newcommand{\Hai}[4]{\par\noindent
+  \makebox[.5\linewidth][l]{A. #1}\makebox[.5\linewidth][l]{B. #2}\\
+  \makebox[.5\linewidth][l]{C. #3}\makebox[.5\linewidth][l]{D. #4}\par}
+
+\begin{document}
+\textbf{TRƯỜNG THPT MINH HỌA}\hfill\textbf{MÃ ĐỀ 101}
+\begin{center}
+{\Large\bfseries ĐỀ KIỂM TRA TOÁN 10}\\[5pt]
+Thời gian làm bài 45 phút
+\end{center}
+Họ và tên \dotfill\quad Lớp \makebox[32mm]{\dotfill}
+
+{\color{ink}\rule{\linewidth}{1pt}}
+
+\textbf{PHẦN I. Trắc nghiệm (4 điểm)}
+
+Chọn một đáp án đúng cho mỗi câu.
+
+\Cau Giá trị của $f(x)=2x^2-3$ tại $x=2$ là
+\Bon{$1$}{$3$}{\True $5$}{$7$}
+
+\Cau Trục đối xứng của parabol $y=x^2-4x+3$ là
+\Bon{$x=-2$}{\True $x=2$}{$x=4$}{$x=-4$}
+
+\Cau Phương trình $x^2-5x+6=0$ có tập nghiệm là
+\Bon{\True $\{2,3\}$}{$\{-2,-3\}$}{$\{1,6\}$}{$\{-1,-6\}$}
+
+\Cau Đường thẳng nào đi qua cả hai điểm $A(0,1)$ và $B(2,5)$?
+\Hai{$y=2x-1$}{$y=x+1$}{$y=3x-1$}{\True $y=2x+1$}
+
+\textbf{PHẦN II. Tự luận (6 điểm)}
+
+\begin{enumerate}
+  \item (3 điểm) Lập bảng biến thiên và vẽ đồ thị hàm số $y=x^2-4x+3$.
+  \item (3 điểm) Một mảnh vườn hình chữ nhật có chu vi $40$ m.
+  Tìm kích thước để diện tích mảnh vườn lớn nhất. Giải thích cách làm.
+\end{enumerate}
+
+\ifdapan
+\textbf{Gợi ý chấm.} Đỉnh $(2,-1)$, hai nghiệm là $1$ và $3$.
+Diện tích $x(20-x)=100-(x-10)^2$ đạt cực đại khi hai cạnh đều dài $10$ m.
+\fi
+\end{document}

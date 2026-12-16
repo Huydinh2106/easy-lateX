@@ -8,6 +8,8 @@ import { LocalTeXLiveCompiler } from "../src/main/services/compiler/LocalTeXLive
 import { TeXLiveManager } from "../src/main/services/compiler/texlive/TeXLiveManager";
 import { TikzPreviewCompiler } from "../src/main/services/compiler/TikzPreviewCompiler";
 import type { CompilerRequest } from "../src/main/services/compiler/CompilerBackend";
+import { projectTemplates, type ProjectTemplate } from "../src/templates/catalog";
+import { templateFiles } from "../src/templates/sources";
 
 const fixtureRoot = path.resolve(import.meta.dirname, "fixtures/compiler");
 const integration = describe.runIf(process.env.EASY_LATEX_COMPILER_INTEGRATION === "1");
@@ -17,13 +19,19 @@ let ownTeXLiveRoot = false;
 let sharedManager: TeXLiveManager;
 
 async function withProject(
-  fixture: string,
+  fixture: string | ProjectTemplate,
   run: (compiler: LocalTeXLiveCompiler, request: CompilerRequest) => Promise<void>,
   managerOverride?: TeXLiveManager
 ): Promise<void> {
   const workspacePath = await mkdtemp(path.join(os.tmpdir(), "easy-latex-integration-"));
   try {
-    await cp(path.join(fixtureRoot, fixture), workspacePath, { recursive: true });
+    if (typeof fixture === "string") {
+      await cp(path.join(fixtureRoot, fixture), workspacePath, { recursive: true });
+    } else {
+      for (const [name, content] of templateFiles(fixture.id)) {
+        await writeFile(path.join(workspacePath, name), content);
+      }
+    }
     const outputDirectory = path.join(workspacePath, ".easy-latex/build");
     await mkdir(outputDirectory, { recursive: true });
     const compiler = new LocalTeXLiveCompiler(managerOverride ?? sharedManager);
@@ -87,6 +95,15 @@ integration("Local managed TeX Live compiler integration", () => {
     },
     240_000
   );
+
+  it.each(projectTemplates)("compiles built-in template $id with pdfLaTeX", async template => {
+    await withProject(template, async (compiler, request) => {
+      const result = await compiler.compile(request);
+      expect(result.success, result.log.slice(-3000)).toBe(true);
+      expect(result.errors).toEqual([]);
+      expect(result.pdfPath).toBeDefined();
+    });
+  }, 60_000);
 
   it("compiles a new project completely offline once required packages exist in the shared TeX Live cache", async () => {
     const offlineManager = new TeXLiveManager({

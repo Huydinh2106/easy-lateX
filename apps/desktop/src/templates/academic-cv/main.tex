@@ -1,0 +1,58 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=22mm]{geometry}
+\usepackage{lmodern,tabularx,xcolor}
+\usepackage[hidelinks]{hyperref}
+\definecolor{berry}{HTML}{743759}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\renewcommand{\arraystretch}{1.3}
+\newcommand{\heading}[1]{\par\bigskip
+  {\large\scshape\color{berry}#1\par}
+  \vspace{-4pt}{\color{berry}\rule{\linewidth}{.5pt}}\par\smallskip}
+\newcommand{\entry}[2]{\begin{tabularx}{\linewidth}{@{}p{27mm}X@{}}
+  \textit{#1} & #2
+  \end{tabularx}\par\smallskip}
+
+% All affiliations and publications below are fictional examples.
+\begin{document}
+\begin{minipage}{.62\linewidth}
+{\Huge\bfseries Morgan Hale\par}\medskip
+{\large Doctoral researcher in linguistics}
+\end{minipage}\hfill
+\begin{minipage}{.36\linewidth}
+\raggedleft
+\href{mailto:mh@example.org}{mh@example.org}\\
+\href{https://example.org/mh}{example.org/mh}
+\end{minipage}
+
+\heading{Research interests}
+Language acquisition, word boundaries and the design of listening tasks.
+
+\heading{Education}
+\entry{2023--present}{\textbf{PhD candidate, Linguistics}, Cedar Coast University.
+Dissertation in progress on pauses in spontaneous speech.}
+\entry{2021--2023}{\textbf{MA, Language Studies}, North Valley College.
+Thesis on the role of rhythm in recognizing unfamiliar words.}
+
+\heading{Selected publications}
+\entry{2026}{\textbf{Hale, M.} and I. Park. Listening across a pause.
+\emph{Journal of Example Studies}, 8(1), 14--29.}
+\entry{2025}{Singh, K. and \textbf{M. Hale}. A classroom corpus of short
+descriptions. \emph{Proceedings of the Cedar Language Forum}, 53--60.}
+
+\heading{Talks and posters}
+\entry{April 2026}{\textbf{Invited talk.} How long is a word boundary?
+North Valley Language Seminar.}
+\entry{June 2025}{\textbf{Poster.} Annotating pauses in field recordings.
+Graduate Research Day, Cedar Coast University.}
+
+\heading{Teaching}
+\entry{Spring 2026}{\textbf{Instructor}, Introduction to Phonetics.
+Designed weekly lab exercises for a class of 24.}
+\entry{Fall 2025}{\textbf{Teaching assistant}, Research Methods.
+Led tutorials on coding interviews and checking agreement.}
+
+\heading{Service and awards}
+\entry{2025--2026}{Coordinator, graduate reading group on spoken language.}
+\entry{2024}{Graduate fieldwork award, Department of Linguistics.}
+\end{document}

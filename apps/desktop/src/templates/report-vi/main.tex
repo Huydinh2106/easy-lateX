@@ -1,0 +1,63 @@
+\documentclass[12pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=24mm]{geometry}
+\usepackage{xcolor,booktabs,tabularx,tikz}
+\definecolor{ink}{HTML}{134E4A}
+\definecolor{mint}{HTML}{DEF3ED}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\begin{document}
+{\sffamily\color{ink}\bfseries KHOA HỆ THỐNG THÔNG TIN\hfill NHÓM 04}\par
+{\color{ink}\rule{\linewidth}{1.5pt}}\par
+\bigskip
+{\sffamily\Large Báo cáo đồ án môn học\par}
+{\sffamily\Huge\bfseries\color{ink} Đặt chỗ phòng tự học\par}
+\medskip
+\begin{tabular}{@{}ll}
+Học phần & Phân tích và thiết kế hệ thống \\
+Thành viên & Phạm Khánh Linh, Lê Huy Nam \\
+Giảng viên & Trần Quang Minh
+\end{tabular}
+
+\section{Bài toán}
+Hai nhóm có thể cùng ghi tên vào một khung giờ trên bảng đăng ký
+giấy. Nhóm xây dựng một ứng dụng cho phép sinh viên xem phòng trống,
+đặt chỗ và hủy lịch trước khi buổi học bắt đầu.
+
+\section{Thiết kế}
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[every node/.style={draw=ink,fill=mint,rounded corners,
+  minimum height=10mm,minimum width=35mm,font=\sffamily\small}]
+  \node (a) at (0,0) {Chọn phòng};
+  \node (b) at (5,0) {Kiểm tra lịch};
+  \node (c) at (10,0) {Xác nhận};
+  \draw[->,thick,ink] (a) -- (b);
+  \draw[->,thick,ink] (b) -- (c);
+\end{tikzpicture}
+\caption{Luồng đăng ký khi phòng còn trống}
+\end{figure}
+
+\section{Kiểm thử}
+\begin{tabularx}{\linewidth}{@{}lXr@{}}
+\toprule
+Tình huống & Kết quả mong đợi & Trạng thái \\
+\midrule
+Phòng trống & Gửi mã đặt chỗ & Đạt \\
+Trùng lịch & Gợi ý một khung giờ khác & Đạt \\
+Hủy lịch & Trả chỗ cho nhóm tiếp theo & Đạt \\
+\bottomrule
+\end{tabularx}
+
+\section{Hướng phát triển}
+Nhóm sẽ bổ sung danh sách chờ và đo thời gian phản hồi khi nhiều
+người cùng chọn một phòng.
+\end{document}

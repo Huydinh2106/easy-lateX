@@ -1,0 +1,57 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=23mm]{geometry}
+\usepackage{booktabs,tabularx,xcolor}
+\definecolor{plum}{HTML}{59387D}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\renewcommand{\arraystretch}{1.35}
+\begin{document}
+{\color{plum}\bfseries KẾ HOẠCH DỰ ÁN \hfill PHIÊN BẢN 1.0}\par
+{\color{plum}\rule{\linewidth}{3pt}}\par
+\bigskip
+{\Huge\bfseries Thư viện cuối tuần\par}
+{\large Mở cửa phòng đọc vào sáng thứ Bảy trong bốn tuần\par}
+\bigskip
+\textbf{Phụ trách} \quad Vũ Thảo Chi \hfill \textbf{Thời gian} \quad Tháng 7 năm 2026
+
+\section*{Mục tiêu}
+Phục vụ ít nhất 80 lượt bạn đọc trong tháng thử nghiệm. Đo số lượt
+theo giờ để chọn khung giờ mở cửa cho học kỳ tới.
+
+\section*{Phạm vi}
+\begin{itemize}
+  \item Mở phòng đọc tầng một và quầy mượn trả từ 8 giờ đến 12 giờ.
+  \item Giữ nguyên lịch của kho sách và phòng máy tính.
+\end{itemize}
+
+\section*{Các mốc triển khai}
+\begin{tabularx}{\linewidth}{@{}lXl@{}}
+\toprule
+\textbf{Hạn} & \textbf{Kết quả cần bàn giao} & \textbf{Phụ trách} \\
+\midrule
+30/06 & Lịch trực và danh sách người thay ca & Chi \\
+02/07 & Thông báo mở cửa, biểu mẫu ghi nhận lượt đọc & An \\
+25/07 & Bảng tổng hợp bốn buổi thử nghiệm & Bình \\
+31/07 & Đề xuất lịch mở cửa cho học kỳ mới & Chi \\
+\bottomrule
+\end{tabularx}
+
+\section*{Rủi ro và phương án xử lý}
+Nếu thiếu người trực, điều phối viên liên hệ người thay ca trước
+chiều thứ Sáu. Khi thay đổi giờ mở cửa, nhóm cập nhật bảng tin và
+trang thông báo của thư viện.
+
+\section*{Tiêu chí nghiệm thu}
+Báo cáo có số lượt theo từng giờ, đối chiếu với mục tiêu và đề xuất
+một khung giờ kèm lịch nhân sự.
+\end{document}

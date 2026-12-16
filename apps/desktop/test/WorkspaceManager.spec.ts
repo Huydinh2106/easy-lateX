@@ -1,7 +1,9 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseVisualDocument } from "@easy-latex/latex";
+import { projectTemplates } from "../src/templates/catalog";
 import { FileManager } from "../src/main/services/filesystem/FileManager";
 import { FileWatcher } from "../src/main/services/watcher/FileWatcher";
 import { SettingsManager } from "../src/main/services/settings/SettingsManager";
@@ -27,6 +29,45 @@ describe("WorkspaceManager file mutations", () => {
   afterEach(async () => {
     watcher.stop();
     await rm(temporaryDirectory, { recursive: true, force: true });
+  });
+
+  it("creates the original starter when no template is selected and never overwrites it", async () => {
+    const { project } = await workspace.create("Notes");
+    const main = path.join(project.workspacePath, "main.tex");
+    expect(await readFile(main, "utf8")).toContain("Start writing here.");
+    await writeFile(main, "Edited notes");
+    await expect(workspace.create("Notes", "research-paper")).rejects.toThrow(/already exists/);
+    expect(await readFile(main, "utf8")).toBe("Edited notes");
+  });
+
+  it("rejects unknown template IDs before creating any folders", async () => {
+    for (const id of ["", "../thesis-vi", "constructor", "unknown"]) {
+      await expect(workspace.create("Notes", id)).rejects.toThrow(/Unknown project template/);
+    }
+    expect(await readdir(temporaryDirectory)).not.toContain("projects");
+    expect(workspace.current()).toBeNull();
+  });
+
+  it.each(projectTemplates)("creates $id with every source file, excluding gallery images", async (template) => {
+    const source = path.resolve(import.meta.dirname, "../src/templates", template.id);
+    const files = await readdir(source);
+    const sources = files.filter(file => /\.(tex|bib)$/.test(file));
+    expect(files.some(file => /^page-0*1\.webp$/.test(file))).toBe(true);
+    const { project, rootCandidates } = await workspace.create(template.title, template.id);
+    expect(rootCandidates).toEqual(["main.tex"]);
+    expect(project.rootDocument).toBe("main.tex");
+    expect((await readdir(project.workspacePath)).sort()).toEqual([".easy-latex", ".gitignore", ...sources].sort());
+    for (const file of sources) {
+      expect(await readFile(path.join(project.workspacePath, file), "utf8"))
+        .toBe(await readFile(path.join(source, file), "utf8"));
+    }
+  });
+
+  it("recognizes the Vietnamese exam questions and correct choices in Visual", async () => {
+    const { project } = await workspace.create("Exam", "exam-vi");
+    const source = await readFile(path.join(project.workspacePath, "main.tex"), "utf8");
+    const questions = parseVisualDocument(source).blocks.filter(block => block.exam);
+    expect(questions.map(block => block.exam?.choices?.items.findIndex(item => item.isCorrect))).toEqual([2, 1, 0, 3]);
   });
 
   it("keeps root-document metadata valid after moving and deleting files", async () => {

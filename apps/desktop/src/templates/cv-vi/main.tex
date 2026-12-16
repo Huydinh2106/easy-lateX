@@ -1,0 +1,78 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[utf8]{inputenc}
+  \usepackage[T5]{fontenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+\fi
+\usepackage[vietnamese]{babel}
+\usepackage[margin=19mm]{geometry}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\definecolor{sea}{HTML}{125756}
+\renewcommand{\familydefault}{\sfdefault}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{empty}
+\newcommand{\muc}[1]{\par\bigskip{\color{sea}\large\bfseries #1\par}\smallskip}
+\begin{document}
+\setlength{\fboxsep}{9mm}
+\colorbox{sea}{\begin{minipage}{\dimexpr\linewidth-2\fboxsep}
+  \color{white}
+  {\Huge\bfseries Trần Mai Anh\par}
+  \medskip
+  {\Large Chuyên viên phân tích dữ liệu\par}
+\end{minipage}}\par
+\medskip
+
+\begin{minipage}[t]{.32\linewidth}
+\raggedright
+\muc{Liên hệ}
+Hà Nội, Việt Nam\par
+\href{mailto:anh@example.org}{anh@example.org}\par
+\href{https://example.org/anh}{example.org/anh}
+
+\muc{Kỹ năng}
+SQL, Python, Excel\par
+Power BI, Git\par
+Trực quan hóa dữ liệu
+
+\muc{Học vấn}
+\textbf{Cử nhân Thống kê}\par
+Đại học Minh Họa\par
+2020 -- 2024
+
+\muc{Ngoại ngữ}
+Tiếng Việt (bản ngữ)\par
+Tiếng Anh (B2)
+\end{minipage}\hfill
+\begin{minipage}[t]{.60\linewidth}
+\raggedright
+\muc{Giới thiệu}
+Tôi phân tích hành vi mua sắm và xây dựng báo cáo cho các nhóm
+vận hành bán lẻ. Tôi quan tâm đến cách dữ liệu giúp cửa hàng
+lên lịch nhập hàng chính xác hơn.
+
+\muc{Kinh nghiệm}
+\textbf{Chuyên viên dữ liệu, Mộc Retail}\par
+\textcolor{sea}{07/2024 -- nay}
+\begin{itemize}
+  \item Tự động hóa báo cáo tồn kho của 12 cửa hàng, giảm thời gian tổng hợp từ hai giờ xuống 15 phút mỗi tuần.
+  \item Xây dựng bộ chỉ số theo dõi sản phẩm hết hàng theo ca bán.
+\end{itemize}
+
+\textbf{Thực tập sinh, Phòng phân tích An Bình}\par
+\textcolor{sea}{01/2024 -- 06/2024}
+\begin{itemize}
+  \item Chuẩn hóa tên sản phẩm trong 8\,000 dòng dữ liệu bán hàng.
+  \item Viết tài liệu hướng dẫn kiểm tra dữ liệu đầu vào cho nhóm nhập liệu.
+\end{itemize}
+
+\muc{Dự án cá nhân}
+\textbf{Bản đồ điểm đọc sách}\par
+Kết hợp dữ liệu vị trí, giờ mở cửa và số chỗ ngồi của 35 thư viện
+để người đọc tìm địa điểm phù hợp.
+\end{minipage}
+\end{document}
