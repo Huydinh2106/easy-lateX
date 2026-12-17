@@ -1,6 +1,11 @@
+import { execFile } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
   agent as createAcpAgentApp,
   methods,
@@ -52,6 +57,70 @@ afterEach(async () => {
 });
 
 describe("AI Core & ACP Integration", () => {
+  it("forwards utility process messages to the adapter without redefining Electron's stdin", async () => {
+    const cwd = await makeTempDir("easy-latex-acp-host-");
+    const host = fileURLToPath(new URL("../src/main/ai/acpUtilityHost.ts", import.meta.url));
+    const preload = path.join(cwd, "electron-stub.cjs");
+    const adapter = path.join(cwd, "adapter.mjs");
+    await writeFile(preload, `
+      Object.defineProperty(process, "stdin", {
+        configurable: false,
+        get() { throw new Error("No native stdin in utility process"); }
+      });
+      process.parentPort = new (require("node:events").EventEmitter)();
+      process.parentPort.start = function () {
+        this.emit("message", { data: { type: "stdin", chunk: Buffer.from("initialize") } });
+        this.emit("message", { data: { type: "stdin-end" } });
+      };
+    `);
+    await writeFile(adapter, "for await (const chunk of process.stdin) process.stdout.write(chunk);");
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--experimental-strip-types", "--require", preload, host, adapter
+    ], { timeout: 4000, windowsHide: true });
+    expect(stdout).toBe("initialize");
+  });
+
+  it("reports an adapter crash during initialize even when Electron keeps stdout open", async () => {
+    const cwd = await makeTempDir("easy-latex-acp-exit-");
+    const runtime = new RuntimeManager({
+      managedRuntimesDir: path.join(cwd, "runtimes"),
+      spawnJsScript: () => {
+        const stdin = new PassThrough();
+        const stderr = new PassThrough();
+        const events = new EventEmitter();
+        let exited = false;
+        stdin.once("data", () => {
+          stderr.write("host.js:11\nTypeError: Cannot redefine property: stdin\n" + "    at Module.load\n".repeat(40));
+          exited = true;
+          events.emit("exit", 1, null);
+        });
+        return {
+          stdin,
+          stdout: new PassThrough(),
+          stderr,
+          isExited: () => exited,
+          onExit(listener) {
+            events.on("exit", listener);
+            return () => events.off("exit", listener);
+          },
+          kill: () => Promise.resolve()
+        };
+      }
+    });
+    const provider = new AcpAgentProvider({
+      definition: codexAgentDefinition,
+      runtimeManager: runtime,
+      permissions: new PermissionManager(),
+      getDefaultCwd: () => cwd
+    });
+    await expect(provider.initialize()).rejects.toMatchObject({
+      code: "process_crashed",
+      message: 'Agent "codex" exited during initialization. TypeError: Cannot redefine property: stdin'
+    });
+    expect(runtime.activeProcessCount("codex")).toBe(0);
+    expect(provider.isAlive()).toBe(false);
+  });
+
   it("runs full ACP protocol lifecycle (initialize, session/new with cwd, streaming, tool calls, permission approval, native disk write, model discovery, cancellation, and SQLite persistence)", async () => {
     const workDir = await makeTempDir("easy-latex-acp-ws-");
     const appDataDir = await makeTempDir("easy-latex-acp-data-");

@@ -197,7 +197,8 @@ Click the **Agent / Model pill** at the bottom-left of the AI composer to switch
 - Click **`+`** in the composer (or paste / drag-and-drop) to attach up to **6 items per message**:
   - Images: PNG, JPEG, WebP, GIF, BMP (up to 5 MB each).
   - PDFs: up to 8 MB (text extracted automatically, or page 1 rendered as image for scanned PDFs).
-  - Text / LaTeX / BibTeX / CSV / JSON / code files (up to 2 MB each).
+  - Text, LaTeX, BibTeX, CSV, JSON, code and ZIP files have no file size limit. The AI receives up to 80,000 characters per attachment.
+  - A ZIP counts as one attachment. The app reads supported text files inside it, starting with LaTeX sources. Attach images and PDFs separately.
 - Right-click a file or folder in Project Explorer → **`Add to AI chat`**.
 - Select text in Code Mode → click **`Sửa phần này với AI`** (or right-click a block in Visual Mode).
 - When compile errors exist, click **`Fix errors`** above the composer or **`Sửa lỗi với AI`** in Problems.

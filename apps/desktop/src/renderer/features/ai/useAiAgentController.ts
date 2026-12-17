@@ -11,6 +11,7 @@ import type {
   AiContextSnapshot,
   AiMessageAttachment,
   AiOutlineDecisionInput,
+  AiPdfSelectionContext,
   AiPermissionMode,
   AiRunEvent,
   AiSelectionContext,
@@ -58,6 +59,7 @@ function upsertApproval(list: AiApprovalRequest[] | undefined, next: AiApprovalR
 
 export interface SendMessageOptions {
   selection?: AiSelectionContext | null | undefined;
+  pdfEdit?: { selection: AiPdfSelectionContext; isCurrent: () => boolean };
   attachedFiles?: Array<string | AiAttachedFileContext> | undefined;
   attachments?: AiMessageAttachment[] | undefined;
 }
@@ -497,27 +499,36 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
     }
   }, [aiApi, refreshSessions]);
 
-  const sendMessage = useCallback(async (rawPrompt: string, options: SendMessageOptions = {}): Promise<boolean> => {
+  const sendMessage = useCallback(async (rawPrompt: string, options: SendMessageOptions = {}): Promise<string | null> => {
     const prompt = rawPrompt.trim();
     const attachments = options.attachments ?? [];
-    if (!aiApi || (!prompt && attachments.length === 0) || streamingRunRef.current || selectingModelForAgentRef.current || permissionChangingRef.current || sendingRef.current || !status.available) return false;
+    if (!aiApi || (!prompt && attachments.length === 0) || streamingRunRef.current || selectingModelForAgentRef.current || permissionChangingRef.current || sendingRef.current || !status.available) return null;
     const targetScope = scopeRef.current || "default";
+    const checkPdfEdit = () => {
+      if (!options.pdfEdit) return;
+      if (contextRef.current?.workspaceScope !== targetScope || !options.pdfEdit.isCurrent()) {
+        throw new Error("The PDF selection changed. Select the passage again.");
+      }
+      if (permissionModeRef.current === "ask") {
+        throw new Error("Ask mode is read-only. Switch to Agent mode in AI chat to edit the document.");
+      }
+    };
     sendingRef.current = true;
     setError(null);
 
     try {
+      checkPdfEdit();
       // Save any dirty editor buffer before Agent inspects or edits files on disk.
       if (beforeSendRef.current) {
         const ready = await beforeSendRef.current();
-        if (!ready) {
-          setError("Please resolve unsaved file changes before running AI Agent.");
-          return false;
-        }
+        checkPdfEdit();
+        if (!ready) throw new Error("Please resolve unsaved file changes before running AI Agent.");
       }
 
       let sessionId = activeSessionRef.current;
       if (!sessionId) {
         const created = await aiApi.createSession(targetScope);
+        checkPdfEdit();
         sessionId = created.id;
         activeSessionRef.current = created.id;
         setActiveSessionId(created.id);
@@ -528,6 +539,7 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
         ? {
             ...baseContext,
             ...(options.selection ? { selection: options.selection } : {}),
+            ...(options.pdfEdit ? { pdfSelection: options.pdfEdit.selection } : {}),
             ...(options.attachedFiles && options.attachedFiles.length > 0
               ? {
                   attachedFiles: options.attachedFiles.map(item =>
@@ -558,10 +570,12 @@ export function useAiAgentController({ context, accountId, beforeSend }: UseAiAg
       });
       streamingRunRef.current = runId;
       setStreamingRunId(runId);
-      return true;
+      return runId;
     } catch (caught) {
-      setError(readableError(caught, "Could not send message to AI."));
-      return false;
+      const message = readableError(caught, "Could not send message to AI.");
+      if (options.pdfEdit) throw new Error(message);
+      setError(message);
+      return null;
     } finally {
       sendingRef.current = false;
     }

@@ -1,10 +1,11 @@
-import { spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
+import { promisify } from "node:util";
 import {
   agent as createAcpAgentApp,
   methods,
@@ -67,6 +68,32 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+const runFile = promisify(execFile);
+
+async function createVersionFixture(destination: string): Promise<string> {
+  if (process.platform === "win32") {
+    // Windows needs a real executable. Its built-in tar also supports --version.
+    const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+    await copyFile(tar, destination);
+    const { stdout } = await runFile(tar, ["--version"], { windowsHide: true });
+    return stdout.trim().split(/\r?\n/)[0]!.trim();
+  }
+  // Use a different version from the registry so a failed probe cannot pass via fallback.
+  await writeFile(destination, '#!/bin/sh\n[ "$1" = "--version" ] && echo 9.8.7\n', { mode: 0o755 });
+  return "9.8.7";
+}
+
+async function createFixtureArchive(archive: string, directory: string, files: string[]): Promise<void> {
+  if (archive.endsWith(".zip") && process.platform === "darwin") {
+    await runFile("/usr/bin/ditto", ["-c", "-k", directory, archive]);
+    return;
+  }
+  const flags = archive.endsWith(".zip") ? "-acf" : "-czf";
+  await runFile(process.platform === "win32" ? "tar.exe" : "tar", [flags, archive, "-C", directory, ...files], {
+    windowsHide: true
+  });
 }
 
 afterEach(async () => {
@@ -1335,31 +1362,11 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
     // Build a real archive matching this host platform's archiveType (`zip` on macOS/Win, `tar.gz` on Linux)
     const execPath = path.join(fixtureDir, asset!.executableName);
     const companionPath = path.join(fixtureDir, asset!.companionExecutableName!);
-    await writeFile(execPath, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 0.114.0; exit 0; fi\nexit 0\n", "utf8");
-    await writeFile(companionPath, "#!/bin/sh\nexit 0\n", "utf8");
-    if (process.platform !== "win32") {
-      await chmod(execPath, 0o755);
-      await chmod(companionPath, 0o755);
-    }
+    const expectedVersion = await createVersionFixture(execPath);
+    await copyFile(execPath, companionPath);
 
     const archivePath = path.join(userData, asset!.archiveType === "tar.gz" ? "claude-test.tar.gz" : "claude-test.zip");
-    await new Promise<void>((resolve, reject) => {
-      const cmd =
-        asset!.archiveType === "tar.gz"
-          ? "tar"
-          : process.platform === "darwin"
-            ? "/usr/bin/ditto"
-            : "zip";
-      const cmdArgs =
-        asset!.archiveType === "tar.gz"
-          ? ["-czf", archivePath, "-C", fixtureDir, asset!.executableName, asset!.companionExecutableName!]
-          : process.platform === "darwin"
-            ? ["-c", "-k", fixtureDir, archivePath]
-            : ["-j", archivePath, execPath, companionPath];
-      const child = spawn(cmd, cmdArgs, { shell: false, stdio: "ignore" });
-      child.once("error", reject);
-      child.once("close", (code) => (code === 0 ? resolve() : reject(new Error(`Archive build exited ${String(code)}`))));
-    });
+    await createFixtureArchive(archivePath, fixtureDir, [asset!.executableName, asset!.companionExecutableName!]);
 
     const archiveBytes = await readFile(archivePath);
     const actualSha = createHash("sha256").update(archiveBytes).digest("hex");
@@ -1405,7 +1412,7 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
     expect(installed.installed).toBe(true);
     expect(installed.source).toBe("managed");
     expect(installed.executablePath).toBe(path.join(runtimesDir, "claude-0.114.0", "bin", asset!.executableName));
-    expect(installed.detectedVersion).toBe("0.114.0");
+    expect(installed.detectedVersion).toBe(expectedVersion);
   });
 
   it("launches bundled Codex ACP via injected Electron JS runner with native CODEX_PATH (zero system Node.js)", async () => {
@@ -1469,6 +1476,19 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
     expect(transport.isClosed()).toBe(true);
   });
 
+  it("prefers Windows Antigravity executables and keeps POSIX archive names unchanged", () => {
+    const definition = createDefaultAgentRegistry().get("antigravity");
+    for (const arch of ["x64", "arm64"]) {
+      const target = resolveManifestStandaloneTarget(definition, "win32", arch);
+      expect(target?.executableName).toBe("agy.exe");
+      expect(target?.archiveBinaryNames).toEqual(["antigravity.exe", "agy.exe", "antigravity", "agy"]);
+    }
+    for (const platform of ["darwin", "linux"] as const) {
+      const target = resolveManifestStandaloneTarget(definition, platform, "x64");
+      expect(target?.archiveBinaryNames).toEqual(["antigravity", "agy"]);
+    }
+  });
+
   it("installs Antigravity CLI from official manifest with host allowlist and SHA-512 verification", async () => {
     const userData = await makeTempDir("easy-latex-agy-manifest-");
     const runtimesDir = path.join(userData, "runtimes");
@@ -1481,21 +1501,15 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
     expect(target).not.toBeNull();
     expect(target!.manifestUrl).toMatch(/^https:\/\/antigravity-cli-auto-updater-.*\.run\.app\/manifests\/.+\.json$/);
 
-    // Build a real .tar.gz containing `antigravity` binary (same layout as Google's darwin/linux release)
-    const sourceBin = path.join(fixtureDir, "antigravity");
-    await writeFile(sourceBin, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.5.22; exit 0; fi\nexit 0\n", "utf8");
-    if (process.platform !== "win32") {
-      await chmod(sourceBin, 0o755);
-    }
-    const tarPath = path.join(userData, "cli_mac_arm64.tar.gz");
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn("tar", ["-czf", tarPath, "-C", fixtureDir, "antigravity"], { shell: false, stdio: "ignore" });
-      child.once("error", reject);
-      child.once("close", (code) => (code === 0 ? resolve() : reject(new Error(`tar exited ${String(code)}`))));
-    });
-    const tarBytes = await readFile(tarPath);
-    const actualSha512 = createHash("sha512").update(tarBytes).digest("hex");
-    const actualSha256 = createHash("sha256").update(tarBytes).digest("hex");
+    const binaryName = process.platform === "win32" ? "antigravity.exe" : "antigravity";
+    const expectedVersion = await createVersionFixture(path.join(fixtureDir, binaryName));
+    const archiveName = process.platform === "win32" ? "cli.zip" : "cli.tar.gz";
+    const archivePath = path.join(userData, archiveName);
+    const archiveUrl = `https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22/${archiveName}`;
+    await createFixtureArchive(archivePath, fixtureDir, [binaryName]);
+    const archiveBytes = await readFile(archivePath);
+    const actualSha512 = createHash("sha512").update(archiveBytes).digest("hex");
+    const actualSha256 = createHash("sha256").update(archiveBytes).digest("hex");
 
     // 1. Untrusted download host must be rejected
     const untrustedHostRuntime = new RuntimeManager({
@@ -1503,7 +1517,7 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
       fetchManifest: () =>
         Promise.resolve({
           version: "1.5.22",
-          url: "https://evil.example.com/cli_mac_arm64.tar.gz",
+          url: `https://evil.example.com/${archiveName}`,
           sha512: actualSha512
         })
     });
@@ -1515,27 +1529,27 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
       fetchManifest: () =>
         Promise.resolve({
           version: "1.5.22",
-          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22/darwin-arm/cli_mac_arm64.tar.gz",
+          url: archiveUrl,
           sha512: "0".repeat(128)
         }),
       downloadArchive: async (_url, destPath) => {
-        await copyFile(tarPath, destPath);
+        await copyFile(archivePath, destPath);
         return { sha256: actualSha256, sha512: actualSha512 };
       }
     });
     await expect(badHashRuntime.installRuntime(agyDef, true)).rejects.toThrow(/SHA-512 mismatch/i);
 
-    // 3. Valid Google manifest + SHA-512 extracts `antigravity` as `bin/agy` cleanly
+    // 3. Install the verified binary under the platform's managed executable name.
     const validRuntime = new RuntimeManager({
       managedRuntimesDir: runtimesDir,
       fetchManifest: () =>
         Promise.resolve({
           version: "1.5.22",
-          url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22/darwin-arm/cli_mac_arm64.tar.gz",
+          url: archiveUrl,
           sha512: actualSha512
         }),
       downloadArchive: async (_url, destPath) => {
-        await copyFile(tarPath, destPath);
+        await copyFile(archivePath, destPath);
         return { sha256: actualSha256, sha512: actualSha512 };
       }
     });
@@ -1544,7 +1558,7 @@ describe("Multi-provider ACP architecture (Codex, Claude, Antigravity)", () => {
     expect(installed.installed).toBe(true);
     expect(installed.source).toBe("managed");
     expect(installed.executablePath).toBe(path.join(runtimesDir, "antigravity-1.5.22", "bin", target!.executableName));
-    expect(installed.detectedVersion).toBe("1.5.22");
+    expect(installed.detectedVersion).toBe(expectedVersion);
   });
 
   it("isolates Antigravity CLI state via --gemini-dir, auto-authenticates Gemini API key on every launch, and protects host keyring on API-key logout", async () => {

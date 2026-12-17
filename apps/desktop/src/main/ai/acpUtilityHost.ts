@@ -29,11 +29,12 @@ if (!targetEntry) {
 }
 
 const virtualStdin = new PassThrough();
-Object.defineProperty(process, "stdin", {
-  value: virtualStdin,
-  configurable: true,
-  enumerable: true,
-  writable: false
+// Electron exposes stdin as a non-configurable getter. Only the adapter in
+// this utility process needs to see the stream fed by parentPort.
+globalThis.process = new Proxy(process, {
+  get(target, key): unknown {
+    return key === "stdin" ? virtualStdin : Reflect.get(target, key);
+  }
 });
 
 const parentPort = (process as NodeJS.Process & { parentPort?: ElectronParentPort }).parentPort;

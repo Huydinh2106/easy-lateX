@@ -177,11 +177,16 @@ export function resolveManifestStandaloneTarget(
     const manifestName = spec.platformManifestNames[key];
     if (manifestName) {
       const executableName = platform === "win32" ? spec.executableName.win32 : spec.executableName.posix;
+      const names = spec.archiveBinaryNames ?? [executableName];
+      // Prefer Windows executables but retain extensionless archives as a fallback.
+      const archiveBinaryNames = platform === "win32"
+        ? [...new Set([...names.map((name) => /\.exe$/i.test(name) ? name : `${name}.exe`), ...names])]
+        : names;
       return {
         manifestUrl: `${base}/${manifestName}.json`,
         executableName,
         allowedDownloadHosts: spec.allowedDownloadHosts,
-        archiveBinaryNames: spec.archiveBinaryNames ?? [executableName]
+        archiveBinaryNames
       };
     }
   }

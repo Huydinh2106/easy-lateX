@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import claudeLogo from "@lobehub/icons-static-svg/icons/claude-color.svg";
+import { createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiAgentId, AiAgentModelDiscovery, AiAgentSummary, AiDesktopApi, AiRunEvent, AiSession, AiSessionSummary, AiSettings, AiSettingsUpdateInput } from "@easy-latex/shared-types";
-import { AiChatPanel } from "../src/renderer/features/ai/AiChatPanel";
+import { AiChatPanel, type PdfEditHandle } from "../src/renderer/features/ai/AiChatPanel";
 import { buildActivityHeadline, filterVisibleToolCalls, formatToolActivity } from "../src/renderer/features/ai/aiActivityPresentation";
 
 const sessionId = "11111111-1111-4111-8111-111111111111";
@@ -84,6 +86,65 @@ function createAiMock(initialSessions: AiSessionSummary[] = []) {
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(window, "desktop");
+});
+
+describe("PDF edits through AI chat", () => {
+  const selection = { text: "Chương này trình bày kết quả.", page: 2, endPage: 2, source: { path: "results.tex", startLine: 3, endLine: 5 } };
+  const context = { workspaceScope: "/projects/report", activeFilePath: "main.tex" };
+
+  it("sends PDF data separately from instructions and preserves the chat draft and attachments", async () => {
+    const { ai } = createAiMock();
+    const pdfEditRef = createRef<PdfEditHandle>();
+    const onBeforeSend = vi.fn().mockResolvedValue(true);
+    render(<AiChatPanel hidden context={context} pdfEditRef={pdfEditRef} onBeforeSend={onBeforeSend}
+      pendingAttachment={{ id: 1, path: "notes.tex", kind: "file" }} />);
+    await waitFor(() => expect(ai.status).toHaveBeenCalledOnce());
+    const input = screen.getByRole("textbox", { name: "Message AI" });
+    fireEvent.change(input, { target: { value: "Chat draft" } });
+
+    await act(async () => {
+      await expect(pdfEditRef.current!.send("Rút gọn", selection, () => true)).resolves.toBe("run-1");
+    });
+    expect(onBeforeSend).toHaveBeenCalledOnce();
+    expect(ai.sendMessage).toHaveBeenCalledExactlyOnceWith({
+      scope: context.workspaceScope, sessionId, mode: "agent", prompt: "PDF p. 2 · Rút gọn",
+      context: { ...context, pdfSelection: selection }
+    });
+    expect(input).toHaveValue("Chat draft");
+    expect(screen.getByRole("button", { name: "Remove file notes.tex" })).toBeInTheDocument();
+    await expect(pdfEditRef.current!.send("Again", selection, () => true)).rejects.toThrow(/busy/);
+    expect(ai.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a stale selection even when it changes during session creation", async () => {
+    const { ai } = createAiMock();
+    const pdfEditRef = createRef<PdfEditHandle>();
+    let current = true;
+    const create = ai.createSession;
+    ai.createSession = vi.fn((scope: string) => {
+      current = false;
+      return create(scope);
+    });
+    render(<AiChatPanel context={context} pdfEditRef={pdfEditRef} />);
+    await waitFor(() => expect(ai.status).toHaveBeenCalledOnce());
+    await act(async () => {
+      await expect(pdfEditRef.current!.send("Shorten", selection, () => current)).rejects.toThrow(/selection changed/);
+    });
+    expect(ai.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("refuses to run edits in read-only mode", async () => {
+    const { ai } = createAiMock();
+    const pdfEditRef = createRef<PdfEditHandle>();
+    vi.mocked(ai.getSettings).mockResolvedValue({ ...defaultAiSettings, permissionMode: "ask" });
+    render(<AiChatPanel context={context} pdfEditRef={pdfEditRef} />);
+    await waitFor(() => expect(ai.status).toHaveBeenCalledOnce());
+    await act(async () => {
+      await expect(pdfEditRef.current!.send("Shorten", selection, () => true)).rejects.toThrow(/Agent mode/);
+    });
+    expect(ai.createSession).not.toHaveBeenCalled();
+    expect(ai.sendMessage).not.toHaveBeenCalled();
+  });
 });
 
 describe("AiChatPanel", () => {
@@ -1623,7 +1684,40 @@ describe("AiChatPanel", () => {
     await waitFor(() => expect(within(claudeItem).getByRole("button", { name: "Sign in" })).toBeEnabled());
   });
 
-  it("displays live quota bars, plan badges, runtime metadata, and supports manual refresh in AI Settings", async () => {
+  it("loads quota only for visible chat and distinguishes missing limits from exhausted ones after a run", async () => {
+    const { ai, emit } = createAiMock();
+    ai.listAgents = vi.fn().mockResolvedValue([
+      { id: "builtin", name: "Easy LaTeX AI", runtime: { installed: true }, auth: { state: "authenticated" }, capabilities: {} },
+      { id: "claude", name: "Claude", runtime: { installed: true }, auth: { state: "authenticated" }, capabilities: {} },
+      { id: "codex", name: "Codex", runtime: { installed: false }, auth: { state: "unknown" }, capabilities: {} }
+    ]);
+    ai.getAgentQuotas = vi.fn()
+      .mockResolvedValueOnce({ claude: { items: [], note: "Usage limits are managed in your Claude account." } })
+      .mockResolvedValue({
+        builtin: { items: [{ id: "daily-requests", label: "Daily requests", remainingPercent: 0 }] }
+      });
+    const { rerender } = render(<AiChatPanel hidden />);
+    await waitFor(() => expect(ai.listAgents).toHaveBeenCalled());
+    expect(ai.getAgentQuotas).not.toHaveBeenCalled();
+    rerender(<AiChatPanel />);
+    expect(await screen.findByRole("button", { name: "Easy LaTeX AI quota, Daily requests 100% left" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Codex quota/ })).toBeNull();
+    const claude = screen.getByRole("button", { name: /Claude quota, Usage limits/ });
+    expect(claude).toHaveClass("is-unknown");
+    expect(claude.querySelector("img")).toHaveAttribute("src", claudeLogo);
+
+    const userMessage = { id: "u1", role: "user" as const, content: "Hello", createdAt: new Date().toISOString(), status: "completed" as const };
+    const assistantMessage = { ...userMessage, id: "a1", role: "assistant" as const };
+    act(() => emit({ type: "run-started", runId: "run-1", sessionId, userMessage, assistantMessage }));
+    expect(ai.getAgentQuotas).toHaveBeenCalledOnce();
+    act(() => emit({ type: "run-completed", runId: "run-1", sessionId, message: assistantMessage, sessionTitle: "Hello" }));
+    const exhausted = await screen.findByRole("button", { name: "Easy LaTeX AI quota, Daily requests 0% left" });
+    expect(exhausted.querySelector('[data-window="full"]')).toHaveClass("is-danger");
+    expect(exhausted.querySelector(".ai-quota-arc")).toBeNull();
+    expect(ai.getAgentQuotas).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows provider rings in chat and opens live quota bars and manual refresh in AI Settings", async () => {
     const { ai } = createAiMock();
     const agents: AiAgentSummary[] = [
       {
@@ -1779,8 +1873,9 @@ describe("AiChatPanel", () => {
         planLabel: "ChatGPT Team",
         accountLabel: "team@example.com",
         items: [
+          { id: "codex-secondary", label: "Weekly limit", remainingPercent: 91 },
           { id: "codex-primary", label: "5-hour limit", remainingPercent: 41, resetsAt: futureFiveHour },
-          { id: "codex-secondary", label: "Weekly limit", remainingPercent: 91 }
+          { id: "codex-credits", label: "Extra credits", valueText: "Available" }
         ],
         fetchedAt: new Date().toISOString()
       },
@@ -1798,7 +1893,24 @@ describe("AiChatPanel", () => {
     render(<AiChatPanel context={{ workspaceScope: "/projects/thesis", activeFilePath: "main.tex", projectFiles: ["main.tex"] }} />);
     await waitFor(() => expect(ai.listAgents).toHaveBeenCalled());
 
-    fireEvent.click(screen.getByRole("button", { name: "AI settings" }));
+    const rings = within(await screen.findByRole("group", { name: "Remaining AI quota" }));
+    expect(rings.getAllByRole("button")).toHaveLength(3);
+    const codexRing = await rings.findByRole("button", { name: "Codex (OpenAI) quota, 5-hour limit 41% left, Weekly limit 91% left" });
+    expect(codexRing.querySelector('[data-window="hourly"] .ai-quota-arc')).toHaveAttribute("stroke-dashoffset", "59");
+    expect(codexRing.querySelector('[data-window="weekly"] .ai-quota-arc')).toHaveAttribute("stroke-dashoffset", "9");
+    expect(rings.getByRole("button", { name: "Easy LaTeX AI quota, Daily requests 87% left" })).toBeVisible();
+    const geminiRing = rings.getByRole("button", { name: /Gemini \(Antigravity\) quota/ });
+    expect(geminiRing.querySelector('[data-window="hourly"] .ai-quota-arc')).toHaveAttribute("stroke-dashoffset", "40");
+    expect(geminiRing.querySelector('[data-window="weekly"] .ai-quota-arc')).toHaveAttribute("stroke-dashoffset", "21");
+    fireEvent.mouseEnter(codexRing);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Weekly limit91% left");
+    fireEvent.mouseLeave(codexRing);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.focus(codexRing);
+    expect(screen.getByRole("tooltip")).toHaveTextContent("5-hour limit41% left");
+    fireEvent.keyDown(codexRing, { key: "Escape" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.click(codexRing);
     const dialog = screen.getByRole("dialog", { name: "AI Settings" });
     await waitFor(() => expect(ai.getAgentQuotas).toHaveBeenCalledWith(undefined));
 

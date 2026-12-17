@@ -1,0 +1,104 @@
+/* Match the geometry and CSS variables emitted by the PDF.js TextLayer. */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --scale-round-x: 0.01px;
+  --scale-round-y: 0.01px;
+}
+.pdf-text-layer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.pdf-text-layer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.pdf-text-layer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.pdf-text-layer :is(span, br) {
+  position: absolute;
+  transform-origin: 0 0;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  user-select: text;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size)));
+}
+.pdf-text-layer ::selection { background: rgba(5, 150, 105, 0.28); color: transparent; }
+.pdf-text-layer ::highlight(pdf-edit) { background: rgba(5, 150, 105, 0.23); color: transparent; }
+.pdf-text-layer br::selection { background: transparent; }
+.pdf-page:has(.pdf-text-layer span:hover) .pdf-hover-highlight,
+.pdf-panel:has(.pdf-selection-tools) .pdf-hover-highlight { opacity: 0; }
+
+.pdf-panel > .pdf-viewport, .pdf-selection-overlay { grid-area: 2 / 1; }
+.pdf-selection-overlay {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 12;
+}
+.pdf-selection-tools, .pdf-edit-activity {
+  position: absolute;
+  pointer-events: auto;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  box-shadow: var(--shadow-popover);
+  border-radius: 16px;
+  background: var(--color-bg-surface);
+  font-size: 13px;
+  line-height: 18px;
+}
+.pdf-edit-action.button { background: var(--surface-accent); padding-inline: 14px; gap: 6px; }
+.pdf-edit-action.button:hover { background: var(--color-accent-pressed); }
+.pdf-selection-warning { display: block; padding: 8px 14px; color: var(--color-warning); }
+.pdf-edit-form {
+  width: 336px;
+  max-width: 100%;
+  padding: 8px 10px 10px 12px;
+  border: 1px solid var(--color-accent-border);
+  border-radius: inherit;
+}
+.pdf-edit-quote, .pdf-edit-input, .pdf-edit-activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pdf-edit-quote { margin-bottom: 6px; font-size: 12px; color: var(--color-text-muted); }
+.pdf-edit-quote span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdf-edit-quote > svg, .pdf-edit-activity > svg { color: var(--color-accent); width: 15px; height: 15px; flex: none; }
+.pdf-edit-quote button, .pdf-edit-activity button[aria-label] {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--color-text-muted);
+}
+.pdf-selection-overlay button:not(.button) { border: 0; background: transparent; padding: 0; cursor: pointer; }
+.pdf-edit-quote button:hover, .pdf-edit-activity button[aria-label]:hover { background: var(--color-bg-hover); }
+.pdf-edit-quote button svg, .pdf-edit-activity button svg { width: 14px; height: 14px; }
+.pdf-edit-input { align-items: flex-end; }
+.pdf-edit-input textarea {
+  min-width: 0;
+  flex: 1;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  color: var(--color-text-primary);
+  background: transparent;
+  font: inherit;
+  line-height: 19px;
+  resize: none;
+}
+.pdf-edit-form:focus-within { border-color: var(--color-focus); }
+.pdf-edit-input .button { padding: 0; }
+.pdf-edit-input .button svg { width: 18px; height: 18px; }
+.pdf-edit-error { color: var(--color-danger); padding: 6px 0 0; overflow-wrap: anywhere; }
+.pdf-edit-activity { bottom: 14px; left: 50%; transform: translateX(-50%); width: max-content; padding: 6px 8px 6px 14px; }
+.pdf-edit-activity button:not([aria-label]), .pdf-edit-error button { font-weight: 600; color: var(--color-accent); }
+.pdf-edit-activity button:not([aria-label]):hover, .pdf-edit-error button:hover { text-decoration: underline; }

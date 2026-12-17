@@ -4,11 +4,28 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import type { AiRunEvent, DesktopApi, SyncTeXResult } from "@easy-latex/shared-types";
+import type { PdfEditRequest } from "../src/renderer/features/pdf/PdfSelectionTools";
+import { pdfSelectionContext } from "../src/renderer/features/pdf/pdfSelection";
 import { PreviewCompileControls } from "../src/renderer/features/compile/PreviewCompileControls";
 import { PdfViewer } from "../src/renderer/features/pdf/PdfViewer";
 
 const pdf = vi.hoisted(() => ({ getDocument: vi.fn() }));
-vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({ GlobalWorkerOptions: {}, getDocument: pdf.getDocument }));
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
+  GlobalWorkerOptions: {}, getDocument: pdf.getDocument,
+  TextLayer: class {
+    constructor(private options: { container: HTMLElement; textContentSource: { items: { str: string }[] } }) {}
+    render() {
+      for (const item of this.options.textContentSource.items) {
+        const span = document.createElement("span");
+        span.textContent = item.str;
+        this.options.container.append(span);
+      }
+      return Promise.resolve();
+    }
+    cancel() {}
+  }
+}));
 vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "worker.js" }));
 
 let intersections: { callback: IntersectionObserverCallback; element: Element; disconnect: ReturnType<typeof vi.fn> }[];
@@ -92,6 +109,123 @@ beforeEach(() => {
   });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("PDF selection edits", () => {
+  const setup = async (stale = false) => {
+    const inverse = vi.fn<DesktopApi["synctex"]["inverse"]>().mockResolvedValue({available: true, file: "intro.tex", line: 8});
+    let emit!: (event: AiRunEvent) => void;
+    vi.stubGlobal("desktop", {synctex: {inverse}, ai: {onEvent: (listener: typeof emit) => { emit = listener; return () => {}; }}});
+    const props = { url: "artifact:first", stale, onClose: vi.fn(), onOpenAi: vi.fn(), projectFiles: ["intro.tex"],
+      onEditWithAi: vi.fn<PdfEditRequest>().mockResolvedValue("run-1") };
+    const view = render(React.createElement(PdfViewer, props));
+    const frame = await findObservedPage(2);
+    await flushUI(() => intersect(2));
+    const text = frame.querySelector(".pdf-text-layer span")!.firstChild!;
+    const range = document.createRange();
+    range.setStart(text, 5);
+    range.setEnd(text, 14);
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 448, 598));
+    const rect = new DOMRect(102, 210, 40, 12);
+    Object.assign(range, {getClientRects: () => [rect], getBoundingClientRect: () => rect, cloneRange: () => range});
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(frame);
+    return {props, inverse, view, emit};
+  };
+
+  it("sends only the quoted passage and instruction with an artifact-specific SyncTeX hint and follows its run", async () => {
+    const {props, inverse, emit} = await setup();
+    expect(props.onEditWithAi).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Edit with AI" }));
+    expect(screen.getByText("paragraph")).toBeTruthy();
+    const input = screen.getByRole("textbox", {name: "Edit instruction"});
+    fireEvent.change(input, {target: {value: "Viết lại ngắn gọn"}});
+    fireEvent.keyDown(input, {key: "Enter", isComposing: true});
+    fireEvent.keyDown(input, {key: "Enter", shiftKey: true});
+    expect(inverse).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, {key: "Enter"});
+    await screen.findByText("AI is working…");
+    expect(inverse).toHaveBeenCalledExactlyOnceWith({page: 2, x: 150, y: 262.5, pdfUrl: "artifact:first"});
+    expect(props.onEditWithAi).toHaveBeenCalledExactlyOnceWith({
+      page: 2, endPage: 2, text: "paragraph", source: {path: "intro.tex", startLine: 8, endLine: 8}
+    }, "Viết lại ngắn gọn", expect.any(Function));
+    act(() => emit({type: "approval-requested", runId: "other"} as AiRunEvent));
+    expect(screen.queryByText("AI needs your review")).toBeNull();
+    act(() => emit({type: "approval-requested", runId: "run-1"} as AiRunEvent));
+    expect(screen.getByText("AI needs your review")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name: "Open AI chat"}));
+    expect(props.onOpenAi).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the draft on failure and sends no fabricated location without SyncTeX", async () => {
+    const {props, inverse} = await setup();
+    inverse.mockRejectedValue(new Error("No SyncTeX"));
+    props.onEditWithAi.mockRejectedValueOnce(new Error("AI unavailable"));
+    fireEvent.click(screen.getByRole("button", {name: "Edit with AI"}));
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {name: "Edit instruction"});
+    fireEvent.change(input, {target: {value: "Fix spelling"}});
+    fireEvent.click(screen.getByRole("button", {name: "Send edit to AI"}));
+    await screen.findByRole("alert");
+    expect(input.value).toBe("Fix spelling");
+    expect(props.onEditWithAi.mock.calls[0]?.[0]).toEqual({page: 2, endPage: 2, text: "paragraph"});
+    fireEvent.keyDown(input, {key: "Escape"});
+    expect(screen.queryByRole("form", {name: "Edit PDF selection"})).toBeNull();
+  });
+
+  it("keeps stale text selectable but requires recompilation before editing", async () => {
+    const {inverse, view, props} = await setup(true);
+    expect(screen.getByText(/Recompile, then select/)).toBeTruthy();
+    view.rerender(React.createElement(PdfViewer, {...props, stale: false}));
+    expect(screen.queryByText(/Recompile, then select/)).toBeNull();
+    expect(screen.queryByRole("button", {name: "Edit with AI"})).toBeNull();
+    expect(inverse).not.toHaveBeenCalled();
+  });
+
+  it("does not request another compile while the new PDF is loading", async () => {
+    const {props, view} = await setup();
+    pdf.getDocument.mockReturnValueOnce({promise: new Promise(() => {}), destroy});
+    view.rerender(React.createElement(PdfViewer, {...props, url: "artifact:second"}));
+    fireEvent.mouseUp(screen.getByRole("img", {name: "Page 2"}));
+    expect(screen.getByText("Loading the updated PDF…")).toBeTruthy();
+    expect(screen.queryByText(/Recompile, then select/)).toBeNull();
+    expect(props.onEditWithAi).not.toHaveBeenCalled();
+  });
+
+  it("uses both page endpoints and only suggests a source when both belong to the same project file", async () => {
+    const inverse = vi.fn<DesktopApi["synctex"]["inverse"]>();
+    vi.stubGlobal("desktop", {synctex: {inverse}});
+    const passage = {
+      range: document.createRange(), text: "first\nsecond",
+      start: {page: 1, x: 100, y: 690}, end: {page: 2, x: 140, y: 90}
+    };
+    const lookup = () => pdfSelectionContext(passage, "artifact:first", ["a/intro.tex", "b/intro.tex"]);
+    inverse.mockResolvedValueOnce({available: true, file: "a/intro.tex", line: 18})
+      .mockResolvedValue({available: true, file: "a/intro.tex", line: 23});
+    expect(await lookup()).toEqual({
+      page: 1, endPage: 2, text: passage.text, source: {path: "a/intro.tex", startLine: 18, endLine: 23}
+    });
+    expect(inverse).toHaveBeenLastCalledWith({...passage.end, pdfUrl: "artifact:first"});
+    inverse.mockResolvedValueOnce({available: true, file: "b/intro.tex", line: 10});
+    expect((await lookup()).source).toBeUndefined();
+    inverse.mockResolvedValue({available: true, file: "intro.tex", line: 22});
+    expect((await lookup()).source).toBeUndefined();
+  });
+
+  it("drops a delayed lookup after the PDF is replaced", async () => {
+    const {props, inverse, view} = await setup();
+    let finish!: (result: SyncTeXResult) => void;
+    inverse.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", {name: "Edit with AI"}));
+    fireEvent.change(screen.getByRole("textbox", {name: "Edit instruction"}), {target: {value: "Shorten"}});
+    fireEvent.click(screen.getByRole("button", {name: "Send edit to AI"}));
+    expect(inverse).toHaveBeenCalledOnce();
+    view.rerender(React.createElement(PdfViewer, {...props, url: "artifact:second"}));
+    await flushUI(() => finish({available: true, file: "intro.tex", line: 10}));
+    expect(props.onEditWithAi).not.toHaveBeenCalled();
+    expect(screen.queryByRole("form", {name: "Edit PDF selection"})).toBeNull();
+  });
+});
 
 describe("continuous PDF preview", () => {
   it("puts Recompile, Cancel, and the Auto Compile menu at the start of the preview toolbar", () => {

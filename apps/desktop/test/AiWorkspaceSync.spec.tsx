@@ -72,6 +72,60 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AI workspace synchronization", () => {
+  it("keeps the AI-built PDF current through checkpoint notifications and watcher echoes", async () => {
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+    const turn = {runId: "run-1", sessionId: "sess-1"};
+    const updated = {path: "main.tex", content: "Updated by AI", modifiedAt: 200, size: 13};
+    api.file.read.mockResolvedValue(updated);
+    api.file.list.mockResolvedValue([
+      {...updated, kind: "file"},
+      {path: "part.tex", kind: "file", modifiedAt: 200, size: 9}
+    ]);
+    await act(async () => {
+      aiEventListener?.({
+        ...turn, type: "compile-completed", messageId: "msg-1", result: compiled,
+        summary: {success: true, cancelled: false, engine: "pdflatex", rootDocument: "main.tex",
+          duration: 10, errorCount: 0, warningCount: 0, attempt: 1, maxRetries: 3, pdfUrl}
+      });
+      // The file notification may reach the editor before the final checkpoint.
+      fileChangeListener?.({kind: "changed", path: "main.tex", source: "agent"});
+      await Promise.resolve();
+    });
+    expect(view.result.current.content).toBe(updated.content);
+    expect(view.result.current.pdfStale).toBe(false);
+    await act(async () => {
+      for (const path of ["main.tex", "part.tex"]) {
+        aiEventListener?.({...turn, type: "file-mutated", compiledPdfUrl: pdfUrl, mutation: {path, kind: "modified"}});
+      }
+      await Promise.resolve();
+    });
+    expect(view.result.current.content).toBe(updated.content);
+    expect(view.result.current.pdfStale).toBe(false);
+    await act(async () => {
+      fileChangeListener?.({kind: "rescan", source: "agent", changes: [
+        {path: "main.tex", kind: "changed"}, {path: "part.tex", kind: "changed"}
+      ]});
+      await Promise.resolve();
+    });
+    expect(view.result.current.pdfStale).toBe(false);
+    act(() => view.result.current.changeContent("A new user edit"));
+    act(() => aiEventListener?.({...turn, type: "file-mutated", compiledPdfUrl: pdfUrl,
+      mutation: {path: "main.tex", kind: "modified"}}));
+    expect(view.result.current.content).toBe("A new user edit");
+    expect(view.result.current.pdfStale).toBe(true);
+  });
+
+  it("does not ignore a checkpoint from another PDF", async () => {
+    const view = renderHook(() => useWorkspaceController());
+    await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));
+    await act(() => view.result.current.compile());
+    const turn = {runId: "run-1", sessionId: "sess-1"};
+    act(() => aiEventListener?.({...turn, type: "file-mutated", compiledPdfUrl: "different-pdf",
+      mutation: {path: "part.tex", kind: "modified"}}));
+    expect(view.result.current.pdfStale).toBe(true);
+  });
+
   it("reloads active file cleanly on AI file-mutated without false disk conflict, marks PDF stale, and updates config", async () => {
     const view = renderHook(() => useWorkspaceController());
     await waitFor(() => expect(view.result.current.activeFile?.path).toBe("main.tex"));

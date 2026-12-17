@@ -361,7 +361,7 @@ describe("AI Agent compile-verify-and-repair loop", () => {
     env.db.close();
   });
 
-  it("auto-compiles after silent file edits without compile_latex and loops until the verified build has 0 errors", async () => {
+  it.each([false, true])("auto-compiles silent edits and associates only matching checkpoints with the PDF (late edit: %s)", async (lateEdit) => {
     const env = await setupLatexWorkspace("\\documentclass{article}\n\\begin{document}\nClean\n\\end{document}\n");
     const backend = createContentAwareBackend(env.mainTexPath);
     const compiler = new CompileManager(backend, env.project, env.files, env.settings, env.artifacts);
@@ -417,7 +417,13 @@ describe("AI Agent compile-verify-and-repair loop", () => {
         build: (opts) => compiler.build(opts),
         cancel: () => compiler.cancel(),
         getLastResult: () => compiler.getLastResult(),
-        subscribeResult: (listener) => compiler.subscribeResult(listener),
+        subscribeResult: (listener) => compiler.subscribeResult(async result => {
+          await listener(result);
+          if (lateEdit && result.success) {
+            // An edit after the PDF was built must invalidate the entire batch.
+            await writeFile(path.join(env.workDir, "late.tex"), "Added after the build");
+          }
+        }),
         canCompile: () => Boolean(env.project.current()?.project.rootDocument)
       },
       getWorkspaceRoot: () => env.workDir,
@@ -435,8 +441,10 @@ describe("AI Agent compile-verify-and-repair loop", () => {
         })
     });
 
+    const mutations: Extract<AiRunEvent, { type: "file-mutated" }>[] = [];
     const donePromise = new Promise<Extract<AiRunEvent, { type: "run-completed" }>>((resolve, reject) => {
       const unsub = manager.subscribe((ev) => {
+        if (ev.type === "file-mutated") mutations.push(ev);
         if (ev.type === "run-completed") {
           unsub();
           resolve(ev);
@@ -463,6 +471,10 @@ describe("AI Agent compile-verify-and-repair loop", () => {
     expect(done.message.compileSummary?.errorCount).toBe(0);
     expect(done.message.toolCalls?.map((t) => t.id)).toEqual(["verify-compile-1", "verify-compile-2"]);
     expect(await readFile(env.mainTexPath, "utf8")).toContain("Clean fixed content");
+    const pdfUrl = compiler.getLastResult()?.pdfUrl;
+    expect(pdfUrl).toBeTruthy();
+    expect(mutations).toHaveLength(lateEdit ? 2 : 1);
+    for (const event of mutations) expect(event.compiledPdfUrl).toBe(lateEdit ? undefined : pdfUrl);
 
     await manager.dispose();
     await env.watcher.close();

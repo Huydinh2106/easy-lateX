@@ -1761,6 +1761,13 @@ export class AgentManager {
         }
         if (finalized.checkpoint) {
           latestCheckpoint = finalized.checkpoint;
+          // Checkpoint notifications follow the compile event. Only associate them
+          // with its PDF when the source still matches, once for the entire batch.
+          const latestCompile = compileState.latestResult;
+          const compiledPdfUrl = latestCompile?.pdfUrl && !latestCompile.cancelled &&
+            !wasCancelled && !controller.signal.aborted && finalized.checkpoint.changes.length > 0 &&
+            compileState.fingerprintAtLastCompile === await computeWorkspaceFingerprint(cwd)
+            ? latestCompile.pdfUrl : undefined;
           this.emitRunEvent({
             type: "checkpoint-updated",
             runId,
@@ -1773,6 +1780,7 @@ export class AgentManager {
               type: "file-mutated",
               runId,
               sessionId: conversation.id,
+              ...(compiledPdfUrl ? { compiledPdfUrl } : {}),
               mutation: {
                 path: change.path,
                 kind: change.kind,
@@ -1815,6 +1823,7 @@ export class AgentManager {
       };
       this.deps.sessions.saveConversation(savedConversation);
 
+      this.quotas.invalidate(agentId);
       if (fatalError) {
         this.emitRunEvent({
           type: "run-error",
@@ -1833,7 +1842,6 @@ export class AgentManager {
           message: finalMessage
         });
       } else {
-        this.quotas.invalidate(agentId);
         this.emitRunEvent({
           type: "run-completed",
           runId,
@@ -1884,6 +1892,7 @@ export class AgentManager {
       };
       this.deps.sessions.saveConversation(savedConversation);
 
+      this.quotas.invalidate(agentId);
       if (isCancelled) {
         this.emitRunEvent({
           type: "run-cancelled",

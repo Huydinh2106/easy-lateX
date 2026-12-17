@@ -10,6 +10,7 @@ import type {
   Diagnostic
 } from "@easy-latex/shared-types";
 import type { AgentManager } from "../../ai/core/agent-manager";
+import { MAX_AI_SELECTION_CHARS } from "../../shared/constants/files";
 import { channels } from "./channels";
 import { assertString, assertTrustedSender } from "./validation";
 
@@ -34,6 +35,21 @@ const selectionSchema = z.object({
   label: z.string().max(256).optional()
 });
 
+const pdfSelectionSchema = z.object({
+  text: z.string().max(MAX_AI_SELECTION_CHARS).regex(/\S/),
+  page: z.number().int().positive(),
+  endPage: z.number().int().positive(),
+  source: z.object({
+    path: z.string().max(1024).regex(/\S/),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive()
+  }).refine(({ startLine, endLine }) => startLine <= endLine, {
+    message: "PDF source lines must be in order."
+  }).optional()
+}).refine(({ page, endPage }) => page <= endPage, {
+  message: "PDF pages must be in order."
+});
+
 const attachedFileSchema = z.object({
   path: z.string().min(1).max(1024),
   kind: z.enum(["file", "directory"]).optional(),
@@ -53,6 +69,7 @@ const contextSchema = z.object({
   projectFiles: z.array(z.string().max(1024)).max(500).optional(),
   projectDirectories: z.array(z.string().max(1024)).max(250).optional(),
   selection: selectionSchema.optional(),
+  pdfSelection: pdfSelectionSchema.optional(),
   attachedFiles: z.array(attachedFileSchema).max(20).optional()
 });
 
@@ -61,10 +78,14 @@ const attachmentSchema = z.object({
   name: z.string().min(1).max(256),
   mimeType: z.string().min(1).max(128),
   kind: z.enum(["image", "file"]),
-  size: z.number().int().min(0).max(10 * 1024 * 1024),
+  // For text and ZIP files this is the original size. Only extracted text crosses IPC.
+  size: z.number().int().min(0),
   dataBase64: z.string().min(1).max(14 * 1024 * 1024).optional(),
   textContent: z.string().max(250_000).optional()
 }).refine(
+  (att) => att.kind !== "image" || att.size <= 10 * 1024 * 1024,
+  { message: "Image attachment is too large." }
+).refine(
   (att) =>
     att.kind !== "image" ||
     (Boolean(att.dataBase64) &&
@@ -204,6 +225,7 @@ function parseSendMessageInput(value: unknown): AiSendMessageInput {
       ...(raw.projectFiles !== undefined ? { projectFiles: raw.projectFiles } : {}),
       ...(raw.projectDirectories !== undefined ? { projectDirectories: raw.projectDirectories } : {}),
       ...(selection ? { selection } : {}),
+      ...(raw.pdfSelection ? { pdfSelection: raw.pdfSelection } : {}),
       ...(attachedFiles ? { attachedFiles } : {})
     };
   }

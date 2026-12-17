@@ -186,6 +186,7 @@ export function App() {
     onAiBeforeSend={workspace.save}
     onAiOpenFile={(path, line) => void workspace.openFileAtLine(path, line)}
     onAiOpenPdf={() => workspace.setPreviewMode("pdf")}
+    onOpenAi={() => workspace.setPreviewMode("ai")}
     onAiFixCompileErrors={handleFixCompileWithAi}
     onAiSignIn={() => auth.requireAccount()}
     pdfUrl={workspace.compileResult?.pdfUrl} pdfStale={workspace.pdfStale} pdfHasErrors={Boolean(workspace.compileResult?.errors.length)} onClosePdf={() => { workspace.setPdfOpen(false); workspace.setPdfJumpTarget(null); }}

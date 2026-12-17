@@ -1,15 +1,17 @@
 import { History, Settings, SquarePen, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import type {
   AiAttachedFileContext,
   AiContextSnapshot,
   AiMessageAttachment,
+  AiPdfSelectionContext,
   AiSelectionContext
 } from "@easy-latex/shared-types";
 import logoUrl from "../../assets/easy-latex-logo.svg";
 import { AiComposer } from "./AiComposer";
 import { AiImageLightbox, type AiPreviewImage } from "./AiImageLightbox";
 import { AiMessageList } from "./AiMessageList";
+import { AiQuotaRings } from "./AiQuotaRings";
 import { AiSettingsDialog } from "./AiSettingsDialog";
 import { useAiAgentController } from "./useAiAgentController";
 
@@ -24,7 +26,12 @@ export interface AiPendingAttachment {
   kind: "file" | "directory";
 }
 
+export interface PdfEditHandle {
+  send(instruction: string, selection: AiPdfSelectionContext, isCurrent: () => boolean): Promise<string>;
+}
+
 export interface AiChatPanelProps {
+  pdfEditRef?: Ref<PdfEditHandle> | undefined;
   context?: AiContextSnapshot | undefined;
   accountId?: string | null | undefined;
   accountName?: string | null | undefined;
@@ -70,6 +77,7 @@ function formatRelativeTime(iso: string): string {
 }
 
 export function AiChatPanel({
+  pdfEditRef,
   context,
   accountId,
   accountName,
@@ -102,6 +110,22 @@ export function AiChatPanel({
   const lastHandledAttachmentId = useRef<number>(0);
   const controller = useAiAgentController({ context, accountId, beforeSend: onBeforeSend });
 
+  useImperativeHandle(pdfEditRef, () => ({
+    async send(instruction, selection, isCurrent) {
+      if (!instruction.trim()) throw new Error("Describe the change you want to make.");
+      if (controller.statusLoading) throw new Error("AI is connecting. Try again in a moment.");
+      if (!controller.status.available) {
+        throw new Error(controller.status.message || "AI is unavailable. Open AI chat to check your connection or sign in.");
+      }
+      const page = selection.endPage === selection.page ? String(selection.page) : `${selection.page}–${selection.endPage}`;
+      const runId = await controller.sendMessage(`PDF p. ${page} · ${instruction.trim()}`, {
+        pdfEdit: { selection, isCurrent }
+      });
+      if (!runId) throw new Error("AI is busy. Wait for the current action to finish and try again.");
+      return runId;
+    }
+  }), [controller.sendMessage, controller.status, controller.statusLoading]);
+
   const inActiveThread = controller.messages.length > 0;
   const activeSession = controller.sessions.find(item => item.id === controller.activeSessionId);
   const lastProviderLabel = [...controller.messages]
@@ -122,6 +146,12 @@ export function AiChatPanel({
 
   const homeGreeting = buildHomeGreeting(accountName, controller.sessions.length > 0);
   const scope = context?.workspaceScope ?? "";
+
+  const { refreshQuotas, streaming } = controller;
+  useEffect(() => {
+    if (hidden || streaming) return;
+    void refreshQuotas();
+  }, [hidden, streaming, accountId, refreshQuotas]);
 
   useEffect(() => {
     setAttachedFiles([]);
@@ -230,6 +260,16 @@ export function AiChatPanel({
         ) : null}
 
         <div className="ai-header-actions">
+          {!hidden && (
+            <AiQuotaRings
+              agents={controller.agents}
+              quotas={controller.quotas}
+              status={controller.status}
+              loading={controller.quotasLoading}
+              streaming={streaming}
+              onOpenSettings={openSettings}
+            />
+          )}
           {controller.connected ? (
             <div
               ref={historyControl}

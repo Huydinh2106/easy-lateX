@@ -1,7 +1,9 @@
 import { FileText, Maximize2, Minus, Plus, X } from "lucide-react";
-import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { GlobalWorkerOptions, TextLayer, getDocument, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { PdfSelectionTools, type PdfEditRequest } from "./PdfSelectionTools";
+import "./pdf-selection.css";
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -18,6 +20,9 @@ interface PdfViewerProps {
   hasCompileErrors?: boolean;
   toolbarAction?: ReactNode;
   onClose(): void;
+  onEditWithAi?: PdfEditRequest | undefined;
+  onOpenAi?: (() => void) | undefined;
+  projectFiles?: string[] | undefined;
   onInverseSync?: ((input: { page: number; x: number; y: number }) => void) | undefined;
   jumpTarget?: PdfViewerJumpTarget | null | undefined;
   onPageInfoChange?: ((info: { currentPage: number; pageCount: number }) => void) | undefined;
@@ -154,6 +159,7 @@ function PdfPage({
   highlight?: { x: number; y: number; nonce: number } | null;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
   const [page, setPage] = useState<PDFPageProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -182,20 +188,26 @@ function PdfPage({
   }, [document, number, nearby, page]);
 
   useEffect(() => {
-    if (!page || typeof page.getTextContent !== "function") {
-      setTextRegions([]);
-      return;
-    }
+    const container = textRef.current;
+    if (!page || !container || typeof page.getTextContent !== "function") return;
     let disposed = false;
+    let layer: TextLayer | undefined;
     void page.getTextContent().then((content) => {
-      if (!disposed) {
-        setTextRegions(extractLineBoxes(page, content));
-      }
+      if (disposed) return;
+      setTextRegions(extractLineBoxes(page, content));
+      // PDF.js positions glyphs in percentages. CSS scales the same layer with the canvas.
+      layer = new TextLayer({ container, textContentSource: content, viewport: page.getViewport({ scale: 1 }) });
+      return layer.render();
     }).catch(() => {
-      // ignore text content failure
+      // A page without a usable text layer still supports preview and inverse SyncTeX.
+      if (!disposed) container.replaceChildren();
     });
-    return () => { disposed = true; };
-  }, [page]);
+    return () => {
+      disposed = true;
+      layer?.cancel();
+      container.replaceChildren();
+    };
+  }, [page, nearby, error]);
 
   const size = page?.getViewport({ scale: 1 }) ?? estimatedSize;
   return (
@@ -216,7 +228,6 @@ function PdfPage({
           mouseY >= box.top - 2 &&
           mouseY <= box.top + box.height + 2
         ));
-        // DEBUG
         setHoverRegion(hit ?? null);
       }}
       onMouseLeave={() => {
@@ -234,6 +245,9 @@ function PdfPage({
       }}
     >
       {nearby && page && !error ? <PageCanvas page={page} scale={renderScale} onError={setError} /> : null}
+      {nearby && page && !error ? (
+        <div ref={textRef} className="pdf-text-layer" style={{ "--total-scale-factor": scale * (page.userUnit || 1) } as React.CSSProperties} />
+      ) : null}
       {hoverRegion ? (
         <div
           className="pdf-hover-highlight"
@@ -275,7 +289,7 @@ function PdfPage({
   );
 }
 
-export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose, onInverseSync, jumpTarget, onPageInfoChange }: PdfViewerProps) {
+export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose, onEditWithAi, onOpenAi, projectFiles, onInverseSync, jumpTarget, onPageInfoChange }: PdfViewerProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const cancelPageEdit = useRef(false);
   const scrollAnchor = useRef<{ number: number; fraction: number } | null>(null);
@@ -588,7 +602,7 @@ export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose
           <button type="button" onClick={onClose} aria-label="Close PDF preview" title="Close PDF preview"><X /></button>
         </div>
       </header>
-      <div ref={viewportRef} className="pdf-viewport" tabIndex={0} role="region" aria-label="PDF pages · Scroll to browse" onScroll={updateCurrentPage} onPointerDown={() => { activeJumpRef.current = null; }} onKeyDown={() => { activeJumpRef.current = null; }}>
+      <div ref={viewportRef} className="pdf-viewport" tabIndex={0} role="region" aria-label="PDF pages · Scroll to browse" aria-description={onEditWithAi ? "Drag to select text and edit with AI. Double-click to jump to source." : undefined} onScroll={updateCurrentPage} onPointerDown={() => { activeJumpRef.current = null; }} onKeyDown={() => { activeJumpRef.current = null; }}>
         {!url ? <div className="pdf-empty"><FileText /><strong>No PDF yet</strong><span>Compile the root document to create a preview.</span></div> : null}
         {url && !document && !error ? <div className="pdf-empty"><span className="loader" /><strong>Loading PDF…</strong></div> : null}
         {error ? <div className="pdf-empty pdf-error"><strong>PDF preview failed</strong><span>{error}</span></div> : null}
@@ -608,6 +622,8 @@ export function PdfViewer({ url, stale, hasCompileErrors, toolbarAction, onClose
           ))}
         </div> : null}
       </div>
+      {onEditWithAi && url ? <PdfSelectionTools viewport={viewportRef} url={url} scale={scale}
+        loading={!currentDocument} stale={stale} projectFiles={projectFiles} onEditWithAi={onEditWithAi} onOpenAi={onOpenAi} /> : null}
     </aside>
   );
 }

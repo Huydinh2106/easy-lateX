@@ -5,6 +5,7 @@ import type {
   CompileResult,
   Diagnostic,
   EditorSyncSnapshot,
+  FileChangeItem,
   FileContent,
   FileEntry,
   ImageFileContent,
@@ -20,6 +21,7 @@ import type { PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { renderPdfCover } from "../features/pdf/renderPdfCover";
 import { usePreviewPanel } from "./usePreviewPanel";
 
+export const AUTO_SAVE_DELAY_MS = 1000;
 export const AUTO_COMPILE_DELAY_MS = 1200;
 
 const idleCompileEvent: CompileEvent = { phase: "idle", message: "Ready to compile" };
@@ -46,6 +48,40 @@ function isSameOrDescendant(value: string, ancestor: string): boolean {
 function remapDescendantPath(value: string, source: string, target: string): string {
   if (value === source) return target;
   return value.startsWith(`${source}/`) ? `${target}${value.slice(source.length)}` : value;
+}
+
+function isPreviewInput(path: string): boolean {
+  return EDITABLE_FILE_PATTERN.test(path) || isImageFilePath(path);
+}
+
+function matchesCompiledVersion(inputs: FileEntry[] | null, file: FileContent | ImageFileContent): boolean {
+  const entry = inputs?.find(item => item.path === file.path);
+  return !!entry && entry.modifiedAt === file.modifiedAt && entry.size === file.size;
+}
+
+// Watcher batches can arrive after a build has already included those writes.
+// The open file is checked separately against its actual contents.
+function otherInputsChanged(changes: FileChangeItem[], activePath: string | undefined,
+  compiled: FileEntry[] | null, current: FileEntry[] | null): boolean {
+  const rescan = changes.some(change => change.kind === "rescan" || change.kind === "dir-deleted");
+  const paths = new Set(changes.flatMap(({ path }) => path && path !== activePath && isPreviewInput(path) ? [path] : []));
+  if (!rescan && !paths.size) return false;
+  if (!compiled || !current) return true;
+  const index = (files: FileEntry[]) => new Map(files.filter(file =>
+    file.kind === "file" && file.path !== activePath && isPreviewInput(file.path)
+  ).map(file => [file.path, file]));
+  const before = index(compiled), after = index(current);
+  if (rescan) {
+    for (const path of before.keys()) paths.add(path);
+    for (const path of after.keys()) paths.add(path);
+  }
+  for (const path of paths) {
+    const old = before.get(path), next = after.get(path);
+    if (!old && !next) {
+      if (changes.some(change => change.path === path && change.kind !== "deleted")) return true;
+    } else if (!old || !next || old.modifiedAt !== next.modifiedAt || old.size !== next.size) return true;
+  }
+  return false;
 }
 
 export interface JumpTarget {
@@ -103,6 +139,7 @@ export function useWorkspaceController() {
   const activeImageRef = useRef<ImageFileContent | null>(null);
   const contentRef = useRef("");
   const dirtyRef = useRef(false);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savingRef = useRef<{ path: string; content: string } | null>(null);
   const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
   const agentMutatedPathsRef = useRef<Map<string, number>>(new Map());
@@ -113,6 +150,8 @@ export function useWorkspaceController() {
   const previewGeneration = useRef(0);
   const navigationSequence = useRef(0);
   const compileResultRef = useRef<CompileResult | null>(null);
+  const latestFiles = useRef<FileEntry[]>([]);
+  const compiledFiles = useRef<Promise<FileEntry[] | null> | null>(null);
   const activeCompilation = useRef<{ project: number; build: number } | null>(null);
   const pendingCoverSave = useRef<Promise<void> | null>(null);
   projectResultRef.current = projectResult;
@@ -190,6 +229,7 @@ export function useWorkspaceController() {
 
   const resetPreview = useCallback(() => {
     compileResultRef.current = null;
+    compiledFiles.current = null;
     previewGeneration.current++;
     navigationSequence.current++;
     setCompileResult(null);
@@ -200,7 +240,10 @@ export function useWorkspaceController() {
   const refreshFiles = useCallback(async (): Promise<FileEntry[]> => {
     const generation = projectGeneration.current;
     const next = await window.desktop.file.list();
-    if (generation === projectGeneration.current) setFiles(next);
+    if (generation === projectGeneration.current) {
+      latestFiles.current = next;
+      setFiles(next);
+    }
     return next;
   }, []);
 
@@ -244,7 +287,17 @@ export function useWorkspaceController() {
     return loaded;
   }, []);
 
+  const clearAutoSaveTimer = useCallback(() => {
+    if (autoSaveTimerRef.current !== null) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearAutoSaveTimer, [clearAutoSaveTimer]);
+
   const save = useCallback((options?: { triggerAutoCompile?: boolean }): Promise<boolean> => {
+    clearAutoSaveTimer();
     const shouldTriggerAutoCompile = Boolean(options?.triggerAutoCompile);
     const pending = inFlightSaveRef.current;
     if (!pending && (!activeFileRef.current || !dirtyRef.current)) {
@@ -262,7 +315,7 @@ export function useWorkspaceController() {
         const previousOk = await pending;
         if (!previousOk) return false;
       }
-      if (generation !== projectGeneration.current || loadSeq !== loadingSequence.current) return false;
+      if (generation !== projectGeneration.current || loadSeq !== loadingSequence.current || fileConflictRef.current) return false;
       const file = activeFileRef.current;
       if (!file || (queuedPath && file.path !== queuedPath)) return false;
       if (!dirtyRef.current) {
@@ -310,7 +363,19 @@ export function useWorkspaceController() {
     });
     inFlightSaveRef.current = current;
     return current;
-  }, [refreshFiles, scheduleAutoCompile]);
+  }, [clearAutoSaveTimer, refreshFiles, scheduleAutoCompile]);
+
+  const scheduleAutoSave = useCallback(() => {
+    clearAutoSaveTimer();
+    if (!activeFileRef.current || fileConflictRef.current) return;
+    const generation = projectGeneration.current;
+    const loadSeq = loadingSequence.current;
+    autoSaveTimerRef.current = setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (generation !== projectGeneration.current || loadSeq !== loadingSequence.current) return;
+      if (dirtyRef.current && !fileConflictRef.current) void save();
+    }, AUTO_SAVE_DELAY_MS);
+  }, [clearAutoSaveTimer, save]);
 
   const openFile = useCallback(async (filePath: string): Promise<boolean> => {
     if (filePath === activeFileRef.current?.path || filePath === activeImageRef.current?.path) return true;
@@ -370,6 +435,7 @@ export function useWorkspaceController() {
     autoCompileRef.current = Boolean(loadedSettings.autoCompile);
     setSettings(loadedSettings);
     if (cachedBuild?.pdfUrl) {
+      compiledFiles.current = Promise.resolve(tree);
       compileResultRef.current = cachedBuild;
       setCompileResult(cachedBuild);
       setPdfStale(cachedBuild.stale);
@@ -506,21 +572,25 @@ export function useWorkspaceController() {
 
   useEffect(() => window.desktop.file.onChanged((event) => {
     if (!projectResult) return;
-    void refreshFiles().catch(() => undefined);
+    const filesOnDisk = refreshFiles().catch(() => null);
 
     const changes = event.changes && event.changes.length > 0
       ? event.changes
       : [{ kind: event.kind, ...(event.path ? { path: event.path } : {}) }];
 
-    const touchedLatexSource = changes.some((item) =>
-      item.kind === "rescan" || (item.path ? EDITABLE_FILE_PATTERN.test(item.path) || isImageFilePath(item.path) : false)
-    );
-    if (touchedLatexSource && compileResultRef.current?.pdfUrl) {
-      setPdfStale(true);
-    }
-    const canAutoCompileExternal = touchedLatexSource && event.source !== "agent";
-
+    const generation = projectGeneration.current;
+    const preview = compileResultRef.current;
+    const invalidate = (autoCompile = true) => {
+      if (generation !== projectGeneration.current || preview !== compileResultRef.current) return;
+      if (preview?.pdfUrl) setPdfStale(true);
+      if (autoCompile && event.source !== "agent") scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+    };
+    const current = activeFileRef.current;
     const currentImage = activeImageRef.current;
+    const activePath = current?.path ?? currentImage?.path;
+    void Promise.all([compiledFiles.current, filesOnDisk]).then(([before, after]) => {
+      if (otherInputsChanged(changes, activePath, before, after)) invalidate();
+    });
     if (currentImage) {
       const imageDeleted = changes.some((item) =>
         (item.kind === "deleted" || item.kind === "dir-deleted") && item.path && isSameOrDescendant(currentImage.path, item.path)
@@ -529,45 +599,39 @@ export function useWorkspaceController() {
         loadingSequence.current += 1;
         activeImageRef.current = null;
         setActiveImage(null);
-        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
+        invalidate();
         return;
       }
 
       const imageTouched = changes.some((item) =>
         item.kind === "rescan" || !item.path || item.path === currentImage.path
       );
-      if (!imageTouched) {
-        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-        return;
-      }
+      if (!imageTouched) return;
 
-      const generation = projectGeneration.current;
       const openSequence = loadingSequence.current;
       const sequence = ++watcherSequence.current;
       const targetPath = currentImage.path;
-      void window.desktop.file.readImage(targetPath).then((loaded) => {
+      void Promise.all([window.desktop.file.readImage(targetPath), compiledFiles.current]).then(([loaded, inputs]) => {
         if (generation !== projectGeneration.current || openSequence !== loadingSequence.current || sequence !== watcherSequence.current) return;
         const active = activeImageRef.current;
         if (!active || active.path !== targetPath) return;
-        if (Math.abs(loaded.modifiedAt - active.modifiedAt) <= 0.5 && loaded.size === active.size && loaded.dataUrl === active.dataUrl) return;
+        if (loaded.dataUrl === active.dataUrl) return;
         setActiveImage(loaded);
         activeImageRef.current = loaded;
         setError(null);
-        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-      }).catch(() => undefined);
+        if (active.modifiedAt === loaded.modifiedAt || !matchesCompiledVersion(inputs, loaded)) invalidate();
+      }).catch(() => invalidate(false));
       return;
     }
 
-    const current = activeFileRef.current;
-    if (!current) {
-      if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-      return;
-    }
+    if (!current) return;
 
     const activeDeleted = changes.some((item) =>
       (item.kind === "deleted" || item.kind === "dir-deleted") && item.path && isSameOrDescendant(current.path, item.path)
     );
     if (activeDeleted) {
+      clearAutoSaveTimer();
+      invalidate(!dirtyRef.current);
       if (dirtyRef.current) {
         setSaveState("conflict");
         setError("The active file was removed on disk. Your unsaved editor content was preserved.");
@@ -581,7 +645,6 @@ export function useWorkspaceController() {
         fileConflictRef.current = null;
         setFileConflict(null);
         setSaveState("saved");
-        if (canAutoCompileExternal) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
       }
       return;
     }
@@ -589,25 +652,33 @@ export function useWorkspaceController() {
     const activeTouched = changes.some((item) =>
       item.kind === "rescan" || !item.path || item.path === current.path
     );
-    if (!activeTouched) {
-      if (canAutoCompileExternal && !dirtyRef.current) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-      return;
-    }
+    if (!activeTouched) return;
 
-    const generation = projectGeneration.current;
     const openSequence = loadingSequence.current;
     const sequence = ++watcherSequence.current;
     const targetPath = current.path;
-    void window.desktop.file.read(targetPath).then((loaded) => {
+    void Promise.all([window.desktop.file.read(targetPath), compiledFiles.current]).then(([loaded, inputs]) => {
       if (generation !== projectGeneration.current || openSequence !== loadingSequence.current || sequence !== watcherSequence.current) return;
       const active = activeFileRef.current;
       if (!active || active.path !== targetPath) return;
       // Ignore self-write watcher echoes so saving followed immediately by Undo/typing never triggers a false conflict or overwrites unsaved edits.
-      if (Math.abs(loaded.modifiedAt - active.modifiedAt) <= 0.5 && loaded.content === active.content) return;
       if (savingRef.current?.path === targetPath && loaded.content === savingRef.current.content) return;
+      if (loaded.content === active.content) {
+        // A timestamp-only touch still changes the version expected by the next save.
+        if (loaded.modifiedAt !== active.modifiedAt) {
+          activeFileRef.current = loaded;
+          setActiveFile(loaded);
+        }
+        return;
+      }
       const agentMutatedAt = agentMutatedPathsRef.current.get(targetPath);
       const isRecentAgentMutation = agentMutatedAt !== undefined && Date.now() - agentMutatedAt < 3000;
-      if (dirtyRef.current && !isRecentAgentMutation) {
+      // The editor may still show the pre-agent version when the first watcher
+      // notification arrives after the agent's successful build.
+      const includedInPreview = active.modifiedAt !== loaded.modifiedAt && matchesCompiledVersion(inputs, loaded);
+      if (!includedInPreview) invalidate(!isRecentAgentMutation && !dirtyRef.current);
+      if (dirtyRef.current) {
+        clearAutoSaveTimer();
         const conflict: FileConflictState = {
           path: targetPath,
           diskContent: loaded.content,
@@ -630,9 +701,8 @@ export function useWorkspaceController() {
       setFileConflict(null);
       setSaveState("saved");
       setError(null);
-      if (canAutoCompileExternal && !isRecentAgentMutation) scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-    }).catch(() => undefined);
-  }), [projectResult, refreshFiles, scheduleAutoCompile]);
+    }).catch(() => invalidate(false));
+  }), [clearAutoSaveTimer, projectResult, refreshFiles, scheduleAutoCompile]);
 
   const resolveFileConflict = useCallback((action: "keep-mine" | "reload-disk" | "merge"): void => {
     const conflict = fileConflictRef.current;
@@ -686,8 +756,9 @@ export function useWorkspaceController() {
     dirtyRef.current = true;
     setSaveState("modified");
     setError(null);
+    scheduleAutoSave();
     scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-  }, [scheduleAutoCompile]);
+  }, [scheduleAutoCompile, scheduleAutoSave]);
 
   const syncEditorMeta = useCallback((patch: EditorMetaSyncInput): void => {
     setEditorMeta((previous) => {
@@ -781,7 +852,8 @@ export function useWorkspaceController() {
         agentMutatedPathsRef.current.set(mutation.path, now);
         if (mutation.oldPath) agentMutatedPathsRef.current.set(mutation.oldPath, now);
         void refreshFiles().catch(() => undefined);
-        setPdfStale(Boolean(compileResultRef.current?.pdfUrl));
+        const alreadyCompiled = event.compiledPdfUrl && event.compiledPdfUrl === compileResultRef.current?.pdfUrl;
+        if (!alreadyCompiled && compileResultRef.current?.pdfUrl) setPdfStale(true);
 
         if (projectConfig?.compilerEngine) {
           setSettings((previous) => ({ ...previous, compilerEngine: projectConfig.compilerEngine! }));
@@ -797,7 +869,7 @@ export function useWorkspaceController() {
         if (mutation.kind === "modified" || mutation.kind === "created") {
           if (currentImage && currentImage.path === mutation.path) {
             void loadImage(mutation.path).catch(() => undefined);
-          } else if (current && current.path === mutation.path) {
+          } else if (current && current.path === mutation.path && !(alreadyCompiled && dirtyRef.current)) {
             if (typeof mutation.content === "string") {
               const updated: FileContent = {
                 path: current.path,
@@ -871,6 +943,7 @@ export function useWorkspaceController() {
           navigationSequence.current++;
           setPdfJumpTarget(null);
         }
+        if (result.pdfUrl) compiledFiles.current = refreshFiles().catch(() => null);
         compileResultRef.current = next;
         setCompileResult(next);
         setPdfStale(Boolean(next.pdfUrl && (!result.pdfUrl || dirtyRef.current)));
@@ -960,14 +1033,16 @@ export function useWorkspaceController() {
   }, [captureProjectCover, loadFile, loadImage, projectResult, refreshFiles]);
 
   const changeContent = useCallback((value: string): void => {
+    if (value === contentRef.current) return;
     setContent(value);
     contentRef.current = value;
     dirtyRef.current = true;
     setSaveState("modified");
     setPdfStale(Boolean(compileResult?.pdfUrl));
     setError(null);
+    scheduleAutoSave();
     scheduleAutoCompile(AUTO_COMPILE_DELAY_MS);
-  }, [compileResult?.pdfUrl, scheduleAutoCompile]);
+  }, [compileResult?.pdfUrl, scheduleAutoCompile, scheduleAutoSave]);
 
   const compile = useCallback(async (options?: { automatic?: boolean }): Promise<void> => {
     const automatic = Boolean(options?.automatic);
@@ -988,6 +1063,7 @@ export function useWorkspaceController() {
     const build = ++buildSequence.current;
     if (!await save() || generation !== projectGeneration.current || build !== buildSequence.current) return;
     const compilation = { project: generation, build };
+    const inputs = latestFiles.current;
     activeCompilation.current = compilation;
     if (!automatic) {
       setPdfOpen(true);
@@ -1010,6 +1086,7 @@ export function useWorkspaceController() {
         navigationSequence.current++;
         setPdfJumpTarget(null);
       }
+      if (result.pdfUrl) compiledFiles.current = Promise.resolve(inputs);
       compileResultRef.current = next;
       setCompileResult(next);
       setCompileEvent({

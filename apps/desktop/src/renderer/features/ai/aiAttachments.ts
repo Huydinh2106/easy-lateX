@@ -1,8 +1,9 @@
 import type { AiImageMimeType, AiMessageAttachment } from "@easy-latex/shared-types";
+import type { FileEntry } from "@zip.js/zip.js";
+import { IGNORED_BUILD_EXTENSIONS, MAX_TREE_ENTRIES, isProtectedRelativePath } from "../../../shared/constants/files";
 
 export const MAX_AI_ATTACHMENTS = 6;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_PDF_BYTES = 8 * 1024 * 1024;
 export const MAX_EXTRACTED_TEXT_CHARS = 150_000;
 
@@ -12,6 +13,7 @@ export const AI_ATTACHMENT_ACCEPT = [
   "image/webp",
   "image/gif",
   ".pdf",
+  ".zip",
   ".tex",
   ".bib",
   ".cls",
@@ -43,7 +45,7 @@ export const AI_ATTACHMENT_ACCEPT = [
 ].join(",");
 
 const TEXT_EXTENSIONS = new Set([
-  ".tex", ".bib", ".cls", ".sty", ".dtx", ".ins", ".bst", ".def", ".cfg",
+  ".tex", ".ltx", ".bib", ".cls", ".sty", ".dtx", ".ins", ".bst", ".def", ".cfg",
   ".md", ".markdown", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml",
   ".xml", ".html", ".htm", ".css", ".log", ".aux", ".toc",
   ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
@@ -69,7 +71,11 @@ function createAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function readFileAsUint8Array(file: File): Promise<Uint8Array> {
+function readFileAsUint8Array(file: File, offset = 0, length = file.size): Promise<Uint8Array> {
+  const chunk = file.slice(offset, offset + length);
+  if (typeof chunk.arrayBuffer === "function") {
+    return chunk.arrayBuffer().then(buffer => new Uint8Array(buffer));
+  }
   return new Promise<Uint8Array>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error(`Could not read "${file.name}".`));
@@ -80,7 +86,7 @@ function readFileAsUint8Array(file: File): Promise<Uint8Array> {
         reject(new Error(`Could not read binary data from "${file.name}".`));
       }
     };
-    reader.readAsArrayBuffer(file);
+    reader.readAsArrayBuffer(chunk);
   });
 }
 
@@ -233,6 +239,75 @@ function looksBinary(bytes: Uint8Array): boolean {
   return false;
 }
 
+function zipSourcePriority(entry: FileEntry): number {
+  if (/(^|[\\/])main\.tex$/i.test(entry.filename)) return 0;
+  if (/\.(tex|ltx)$/i.test(entry.filename)) return 1;
+  return 2;
+}
+
+async function readZipEntry(entry: FileEntry, remaining: number): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  const stop = new Error("Finished reading ZIP preview");
+  // Stop decompression at the text budget, even if the entry is much larger.
+  const output = new WritableStream<Uint8Array>({
+    write(bytes) {
+      if (bytes.includes(0)) {
+        text = "";
+        throw stop;
+      }
+      text += decoder.decode(bytes, { stream: true });
+      if (text.length > remaining) throw stop;
+    }
+  });
+  try {
+    await entry.getData(output, { checkCrc32: true });
+    text += decoder.decode();
+  } catch (error) {
+    if (error !== stop) throw error;
+  }
+  return text;
+}
+
+async function readZipText(file: File): Promise<string> {
+  const { Reader, ZipReader } = await import("@zip.js/zip.js/lib/zip-core-native.js");
+  const source = new Reader(file);
+  source.size = file.size;
+  source.readUint8Array = (offset, length) => readFileAsUint8Array(file, offset, length);
+  const archive = new ZipReader(source, { useWebWorkers: false });
+  let text = "";
+  try {
+    const entries: FileEntry[] = [];
+    let count = 0;
+    for await (const entry of archive.getEntriesGenerator()) {
+      if (++count > MAX_TREE_ENTRIES) break;
+      if (entry.directory || entry.encrypted || entry.symlink || !entry.uncompressedSize) continue;
+      const path = entry.filename.replaceAll("\\", "/");
+      const ext = getExtension(path);
+      if (!TEXT_EXTENSIONS.has(ext) || IGNORED_BUILD_EXTENSIONS.has(ext) || ext === ".env") continue;
+      const hidden = path.split("/").some(part => (part !== "." && part.startsWith(".")) || part === "__MACOSX");
+      if (hidden || isProtectedRelativePath(path)) continue;
+      entries.push(entry);
+    }
+    entries.sort((a, b) => zipSourcePriority(a) - zipSourcePriority(b));
+    for (const entry of entries) {
+      const header = `${text ? "\n\n" : ""}--- ${entry.filename} ---\n`;
+      const content = await readZipEntry(entry, MAX_EXTRACTED_TEXT_CHARS - text.length - header.length);
+      if (content) text += header + content;
+      if (text.length > MAX_EXTRACTED_TEXT_CHARS) break;
+    }
+    if (text && count > MAX_TREE_ENTRIES) text += "\n... [truncated]";
+  } catch {
+    throw new Error(`Could not read ZIP "${file.name}". Check that it is a valid, unencrypted ZIP archive.`);
+  } finally {
+    await archive.close();
+  }
+  if (!text) {
+    throw new Error(`No readable text files in ZIP "${file.name}". Attach images or PDFs separately.`);
+  }
+  return text;
+}
+
 export interface ReadAttachmentsResult {
   added: AiMessageAttachment[];
   errors: string[];
@@ -313,27 +388,29 @@ export async function readAiAttachmentFiles(
       continue;
     }
 
-    // 4. Text / LaTeX / BibTeX / code / CSV / JSON / Markdown files
-    if (file.size > MAX_TEXT_FILE_BYTES) {
-      errors.push(`File "${file.name}" exceeds the 2 MB text file limit.`);
-      continue;
-    }
-
+    // 4. Text files and ZIP projects share a bounded text preview.
     try {
-      const bytes = await readFileAsUint8Array(file);
-      const isDeclaredText = file.type.startsWith("text/") || file.type === "application/json" || TEXT_EXTENSIONS.has(ext);
-      if (!isDeclaredText && looksBinary(bytes)) {
-        errors.push(`Unsupported binary file "${file.name}". Attach images (PNG/JPG/WebP), PDFs, or text/LaTeX/code files.`);
-        continue;
+      const isZip = ext === ".zip" || file.type === "application/zip" || file.type === "application/x-zip-compressed";
+      let decoded: string;
+      if (isZip) {
+        decoded = await readZipText(file);
+      } else {
+        // Four bytes per character cover even multi-byte UTF-8 without loading the whole file.
+        const bytes = await readFileAsUint8Array(file, 0, 4 * MAX_EXTRACTED_TEXT_CHARS);
+        const isDeclaredText = file.type.startsWith("text/") || file.type === "application/json" || TEXT_EXTENSIONS.has(ext);
+        if (!isDeclaredText && looksBinary(bytes)) {
+          errors.push(`Unsupported binary file "${file.name}". Attach images, PDFs, ZIPs, or text/LaTeX/code files.`);
+          continue;
+        }
+        decoded = new TextDecoder("utf-8").decode(bytes);
       }
-      const decoded = new TextDecoder("utf-8").decode(bytes);
       const clipped = decoded.length > MAX_EXTRACTED_TEXT_CHARS
         ? `${decoded.slice(0, MAX_EXTRACTED_TEXT_CHARS)}\n... [truncated]`
         : decoded;
       added.push({
         id: createAttachmentId(),
         name: file.name,
-        mimeType: file.type || "text/plain",
+        mimeType: isZip ? "application/zip" : file.type || "text/plain",
         kind: "file",
         size: file.size,
         textContent: clipped

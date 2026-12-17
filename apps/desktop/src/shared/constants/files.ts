@@ -1,4 +1,5 @@
 export const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024;
+export const MAX_AI_SELECTION_CHARS = 8_000;
 export const MAX_IMAGE_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_TREE_ENTRIES = 20_000;
 

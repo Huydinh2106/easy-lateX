@@ -245,7 +245,12 @@ export class AcpAgentProvider implements AgentProvider {
 
     this.client = client;
 
+    // Electron can report exit before stdout closes. Reject pending ACP
+    // requests immediately instead of waiting for the initialize timeout.
+    const transport = this.transport;
+    const stopWatchingExit = transport?.onExit(() => client.close());
     try {
+      if (transport?.isClosed()) client.close();
       const rawCaps = await client.initialize(this.deps.definition.modes.supportsFullAccess);
       const caps: AgentCapabilities = {
         ...rawCaps,
@@ -282,17 +287,19 @@ export class AcpAgentProvider implements AgentProvider {
 
       return caps;
     } catch (error) {
-      const stderr = this.transport?.getRecentStderr();
+      const exited = transport?.isClosed();
+      const stderr = transport?.getRecentStderr();
       await this.dispose();
       const base = normalizeAgentError(error, this.agentId);
-      if (stderr) {
-        throw new AgentProcessCrashedError(
-          this.agentId,
-          `${base.message}${stderr ? ` (${stderr.slice(-400)})` : ""}`,
-          error
-        );
+      if (exited || stderr) {
+        const message = exited ? `Agent "${this.agentId}" exited during initialization.` : base.message;
+        const lines = stderr?.split(/\r?\n/);
+        const detail = lines?.find((line) => /^\w*Error\b/.test(line)) ?? lines?.find((line) => line.trim());
+        throw new AgentProcessCrashedError(this.agentId, detail ? `${message} ${detail.slice(0, 400)}` : message, error);
       }
       throw base;
+    } finally {
+      stopWatchingExit?.();
     }
   }
 

@@ -161,6 +161,14 @@ export interface AiSelectionContext {
   label?: string | undefined;
 }
 
+export interface AiPdfSelectionContext {
+  text: string;
+  page: number;
+  endPage: number;
+  /** Approximate source location from SyncTeX, when available. */
+  source?: { path: string; startLine: number; endLine: number } | undefined;
+}
+
 export interface AiAttachedFileContext {
   path: string;
   kind?: "file" | "directory" | undefined;
@@ -386,6 +394,7 @@ export interface AiContextSnapshot {
   projectFiles?: string[] | undefined;
   projectDirectories?: string[] | undefined;
   selection?: AiSelectionContext | undefined;
+  pdfSelection?: AiPdfSelectionContext | undefined;
   attachedFiles?: AiAttachedFileContext[] | undefined;
 }
 
@@ -483,6 +492,8 @@ export type AiRunEvent =
       type: "file-mutated";
       runId: string;
       sessionId: string;
+      /** Preview already built from the source files in this checkpoint. */
+      compiledPdfUrl?: string | undefined;
       mutation: AiFileMutation;
       projectConfig?: AiProjectConfigMutation | undefined;
     }

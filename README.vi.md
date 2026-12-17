@@ -48,7 +48,8 @@ Trong thư mục `examples/cooling-curve` có một báo cáo ngắn giải thí
    Khi trợ lý làm xong, chọn **View diff** để xem từng dòng đã sửa. Chọn **Undo turn** nếu muốn hoàn tác lượt sửa vừa rồi.
 
 2. **Chỉnh bản thảo trong Visual.** Đọc phần giải thích vừa thêm, đổi tiêu đề hoặc sửa một ô trong bảng. Để xem tài liệu sau khi dàn trang, chọn **PDF** rồi bấm **Recompile**. [Xem giao diện Visual](docs/images/visual-editor.png)
-3. **Mở Code khi cần sửa mã LaTeX.** Mở tệp `main.tex` trong chế độ **Code**. Khi đã biên dịch tài liệu, bạn có thể nhấp đúp vào dòng chứa phương trình để tìm phương trình đó trên trang PDF. [Xem mã nguồn cạnh bản PDF](docs/images/editor-and-pdf.png)
+3. **Yêu cầu sửa ngay trên PDF.** Kéo chọn đoạn văn trong bản PDF vừa biên dịch, bấm **Edit with AI**, nhập “Rút gọn đoạn này còn hai câu, giữ nguyên các số liệu” rồi nhấn **Enter**. Ở chế độ **Agent**, AI sẽ tìm đoạn tương ứng trong mã LaTeX để sửa và biên dịch lại. Chọn **Open AI chat** để xem phản hồi hoặc duyệt yêu cầu của AI.
+4. **Mở Code khi cần sửa mã LaTeX.** Mở tệp `main.tex` trong chế độ **Code**. Khi đã biên dịch tài liệu, bạn có thể nhấp đúp vào dòng chứa phương trình để tìm phương trình đó trên trang PDF. [Xem mã nguồn cạnh bản PDF](docs/images/editor-and-pdf.png)
 
 Trợ lý AI cần kết nối mạng. Phần biên dịch chạy trên máy của bạn. Lần đầu, ứng dụng tải TeX Live và các gói cần thiết cho tài liệu. Sau đó, bạn có thể tiếp tục chỉnh sửa và biên dịch tài liệu đó khi ngoại tuyến.
 

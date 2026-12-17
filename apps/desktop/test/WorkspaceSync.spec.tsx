@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, CompileEvent, CompileResult, DesktopApi, FileChangeEvent, OpenProjectResult, SyncTeXResult } from '@easy-latex/shared-types';
-import { AUTO_COMPILE_DELAY_MS, useWorkspaceController } from '../src/renderer/hooks/useWorkspaceController';
+import { AUTO_COMPILE_DELAY_MS, AUTO_SAVE_DELAY_MS, useWorkspaceController } from '../src/renderer/hooks/useWorkspaceController';
 
 const firstUrl = 'easy-latex://pdf/11111111-1111-4111-8111-111111111111';
 const secondUrl = 'easy-latex://pdf/22222222-2222-4222-8222-222222222222';
@@ -163,7 +163,122 @@ describe('Local PDF navigation identity', () => {
   });
 });
 
+describe('Auto Save', () => {
+  const advance = async (ms: number) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  };
+
+  it('writes only the latest edit after one idle second without Auto Compile or a main document', async () => {
+    api.project.current.mockResolvedValue({...project('a'), project: {...project('a').project, rootDocument: null}});
+    const view = await start();
+    vi.useFakeTimers();
+    act(() => view.result.current.changeContent('first'));
+    await advance(800);
+    act(() => view.result.current.changeContent('latest'));
+    await advance(999);
+    expect(api.file.write).not.toHaveBeenCalled();
+    await advance(1);
+    expect(api.file.write).toHaveBeenCalledExactlyOnceWith({path: 'main.tex', content: 'latest', expectedModifiedAt: 1});
+    expect(view.result.current.saveState).toBe('saved');
+    expect(api.compiler.build).not.toHaveBeenCalled();
+  });
+
+  it('serializes edits made during a slow write using the updated disk timestamp', async () => {
+    const view = await start();
+    const pending = deferred<{path: string; modifiedAt: number; size: number}>();
+    api.file.write.mockReturnValueOnce(pending.promise);
+    vi.useFakeTimers();
+    act(() => view.result.current.changeContent('first'));
+    await advance(AUTO_SAVE_DELAY_MS);
+    act(() => view.result.current.changeContent('second'));
+    await advance(AUTO_SAVE_DELAY_MS);
+    expect(api.file.write).toHaveBeenCalledOnce();
+    await act(async () => {
+      pending.resolve({path: 'main.tex', modifiedAt: 20, size: 5});
+      await pending.promise;
+    });
+    expect(api.file.write).toHaveBeenCalledTimes(2);
+    expect(api.file.write).toHaveBeenLastCalledWith({path: 'main.tex', content: 'second', expectedModifiedAt: 20});
+    expect(view.result.current.saveState).toBe('saved');
+  });
+
+  it('flushes on file switch and cancels pending work on unmount', async () => {
+    const view = await start();
+    vi.useFakeTimers();
+    act(() => view.result.current.changeContent('first'));
+    api.file.read.mockResolvedValueOnce({path: 'next.tex', content: '', modifiedAt: 2, size: 0});
+    await act(async () => { await view.result.current.openFile('next.tex'); });
+    expect(api.file.write).toHaveBeenCalledExactlyOnceWith({path: 'main.tex', content: 'first', expectedModifiedAt: 1});
+    act(() => view.result.current.changeContent('second'));
+    view.unmount();
+    await advance(AUTO_SAVE_DELAY_MS);
+    expect(api.file.write).toHaveBeenCalledOnce();
+  });
+
+  it('pauses on an external change and resumes after Keep Mine', async () => {
+    const view = await start();
+    vi.useFakeTimers();
+    act(() => view.result.current.changeContent('mine'));
+    api.file.read.mockResolvedValueOnce({path: 'main.tex', content: 'disk', modifiedAt: 2, size: 4});
+    await act(async () => {
+      fileChangeListener?.({kind: 'changed', path: 'main.tex', source: 'external'});
+      await Promise.resolve();
+    });
+    await advance(AUTO_SAVE_DELAY_MS);
+    expect(view.result.current.saveState).toBe('conflict');
+    expect(api.file.write).not.toHaveBeenCalled();
+    act(() => view.result.current.resolveFileConflict('keep-mine'));
+    await advance(AUTO_SAVE_DELAY_MS);
+    expect(api.file.write).toHaveBeenCalledExactlyOnceWith({path: 'main.tex', content: 'mine', expectedModifiedAt: 2});
+  });
+});
+
 describe('Auto Compile lifecycle', () => {
+  it('does not invalidate the preview or compile again on unchanged editor and disk notifications', async () => {
+    api.settings.all.mockResolvedValue({...settings, autoCompile: true});
+    api.compiler.cached.mockResolvedValueOnce({...compiled(), compiledAt: 100, stale: false, hasCover: true});
+    const view = await start();
+    await waitFor(() => expect(view.result.current.compileResult?.pdfUrl).toBe(firstUrl));
+    vi.useFakeTimers();
+    act(() => view.result.current.changeContent('source'));
+    api.file.read.mockResolvedValue({path: 'main.tex', content: 'source', modifiedAt: 2, size: 6});
+    await act(async () => {
+      fileChangeListener?.({kind: 'changed', path: 'main.tex', source: 'editor'});
+      await vi.advanceTimersByTimeAsync(AUTO_COMPILE_DELAY_MS * 2);
+      fileChangeListener?.({kind: 'rescan', source: 'external'});
+      await vi.advanceTimersByTimeAsync(AUTO_COMPILE_DELAY_MS * 2);
+    });
+    expect(view.result.current.pdfStale).toBe(false);
+    expect(view.result.current.activeFile?.modifiedAt).toBe(2);
+    expect(api.compiler.build).not.toHaveBeenCalled();
+    expect(api.file.write).not.toHaveBeenCalled();
+
+    api.file.read.mockResolvedValue({path: 'main.tex', content: 'actual edit', modifiedAt: 3, size: 11});
+    await act(async () => {
+      fileChangeListener?.({kind: 'changed', path: 'main.tex', source: 'external'});
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(view.result.current.pdfStale).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_COMPILE_DELAY_MS); });
+    expect(api.compiler.build).toHaveBeenCalledOnce();
+    expect(view.result.current.pdfStale).toBe(false);
+  });
+
+  it('detects a real edit in another file in a batch that also contains a save echo', async () => {
+    const intro = {kind: 'file', path: 'chapter.tex', size: 7, modifiedAt: 1};
+    api.file.list.mockResolvedValue([{kind: 'file', path: 'main.tex'}, intro]);
+    const view = await start();
+    await act(() => view.result.current.compile());
+    api.file.list.mockResolvedValue([{kind: 'file', path: 'main.tex'}, {...intro, modifiedAt: 2}]);
+    await act(async () => {
+      fileChangeListener?.({kind: 'rescan', source: 'external', changes: [
+        {kind: 'changed', path: 'main.tex'}, {kind: 'changed', path: 'chapter.tex'}
+      ]});
+      await Promise.resolve();
+    });
+    expect(view.result.current.pdfStale).toBe(true);
+  });
+
   it('persists autoCompile, compiles immediately when enabled on an uncompiled project, and debounces edits', async () => {
     const view = await start();
     vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
@@ -204,6 +319,7 @@ describe('Auto Compile lifecycle', () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(api.file.write).toHaveBeenCalledWith(expect.objectContaining({path: 'main.tex', content: 'edit 2'}));
+    expect(api.file.write).toHaveBeenCalledTimes(2);
     expect(api.compiler.build).toHaveBeenCalledTimes(2);
     expect(view.result.current.compileResult?.pdfUrl).toBe(secondUrl);
   });

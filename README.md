@@ -46,7 +46,8 @@ On the **Projects** screen, choose **Open project** and open a copy of [the cool
    > Add a worked example showing why the coffee reaches 35 °C after 20 minutes. Keep the table and compile the PDF.
 
 2. **Visual — refine the draft.** Read the new explanation alongside the equation. Rename a heading or edit the table directly. Choose **PDF → Recompile** to see your changes on the page. [Visual editor screenshot](docs/images/visual-editor.png)
-3. **Code — inspect the source when needed.** Open `main.tex` in **Code** and double-click the equation line to jump to its typeset position in the PDF. [Source and PDF side by side](docs/images/editor-and-pdf.png)
+3. **Request an edit from the PDF.** Drag over text in the latest PDF, click **Edit with AI**, type “Shorten this to two sentences and keep all the numbers,” and press **Enter**. In **Agent** mode, the AI looks for the corresponding LaTeX, edits the source, and recompiles. Choose **Open AI chat** to read its reply or review an approval request.
+4. **Code — inspect the source when needed.** Open `main.tex` in **Code** and double-click the equation line to jump to its typeset position in the PDF. [Source and PDF side by side](docs/images/editor-and-pdf.png)
 
 The first compilation needs an internet connection to install TeX Live. Once the required packages are available, local editing and compilation work offline.
 

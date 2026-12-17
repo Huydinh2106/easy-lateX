@@ -4,7 +4,7 @@ import { PanelResizer } from "./PanelResizer";
 import { getPanelLayout } from "./panelLayout";
 import { PdfViewer, type PdfViewerJumpTarget } from "../features/pdf/PdfViewer";
 import { ProblemsPanel } from "../features/problems/ProblemsPanel";
-import { AiChatPanel, type AiPendingAttachment, type AiQuickActionRequest } from "../features/ai/AiChatPanel";
+import { AiChatPanel, type AiPendingAttachment, type AiQuickActionRequest, type PdfEditHandle } from "../features/ai/AiChatPanel";
 import { PreviewCompileControls, type CompileControls } from "../features/compile/PreviewCompileControls";
 import type { PreviewMode } from "../hooks/usePreviewPanel";
 
@@ -44,12 +44,14 @@ interface Props {
   onAiBeforeSend?: (() => Promise<boolean> | boolean) | undefined;
   onAiOpenFile?: ((path: string, line?: number) => void) | undefined;
   onAiOpenPdf?: (() => void) | undefined;
+  onOpenAi?: (() => void) | undefined;
   onAiFixCompileErrors?: (() => void) | undefined;
   onAiSignIn?: (() => void) | undefined;
 }
 
 export function WorkspaceFrame(props: Props) {
   const layout = useRef<HTMLDivElement>(null);
+  const pdfEditRef = useRef<PdfEditHandle>(null);
   const [size, setSize] = useState(() => ({width: window.innerWidth, height: window.innerHeight}));
   useLayoutEffect(() => {
     const element = layout.current;
@@ -87,6 +89,12 @@ export function WorkspaceFrame(props: Props) {
               stale={props.pdfStale}
               hasCompileErrors={props.pdfHasErrors}
               onClose={props.onClosePdf}
+              projectFiles={props.aiContext?.projectFiles}
+              onOpenAi={props.onOpenAi}
+              onEditWithAi={props.aiContext ? async (selection, instruction, isCurrent) => {
+                if (!pdfEditRef.current) throw new Error("Open AI chat to connect an agent.");
+                return pdfEditRef.current.send(instruction, selection, isCurrent);
+              } : undefined}
               onInverseSync={props.onInverseSync}
               onPageInfoChange={props.onPdfPageInfoChange}
               jumpTarget={props.pdfJumpTarget}
@@ -95,6 +103,7 @@ export function WorkspaceFrame(props: Props) {
           </div>
           <div className="preview-content preview-ai-content" hidden={props.previewMode !== "ai"}>
             <AiChatPanel context={props.aiContext} accountId={props.aiAccountId} accountName={props.aiAccountName}
+              pdfEditRef={pdfEditRef}
               hidden={props.previewMode !== "ai"}
               pendingSelection={props.aiPendingSelection}
               selectionNonce={props.aiSelectionNonce}

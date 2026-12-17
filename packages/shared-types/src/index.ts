@@ -42,6 +42,7 @@ export type {
   AiOutlineProposal,
   AiOutlineSection,
   AiOutlineSectionLevel,
+  AiPdfSelectionContext,
   AiPermissionMode,
   AiPermissionOption,
   AiPlanEntry,
